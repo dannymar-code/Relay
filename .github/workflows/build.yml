@@ -128,7 +128,7 @@ jobs:
           name: relay-apk
       - env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: 0.1.${{ github.run_number }}
+          VERSION: 0.2.${{ github.run_number }}
         run: |
           # The same file name every time keeps the "latest" link working.
           mv app-release.apk Relay.apk

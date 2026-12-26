@@ -80,8 +80,8 @@ echo "== ffmpeg"
         --enable-pic --enable-static --disable-shared --disable-doc --disable-debug \
         --disable-ffplay --disable-ffprobe --disable-avdevice --disable-vulkan --disable-hwaccels \
         --enable-gpl --enable-zlib --enable-libx264 --enable-libdav1d \
-        --disable-encoders --enable-encoder=aac,libx264,webvtt \
-        --disable-muxers --enable-muxer=segment,mpegts,webvtt \
+        --disable-encoders --enable-encoder=aac,libx264,pcm_s16le,webvtt,wrapped_avframe \
+        --disable-muxers --enable-muxer=mpegts,null,segment,webvtt \
         --disable-protocols --enable-protocol=file,http,pipe,tcp ||
         { tail -40 ffbuild/config.log; exit 1; }
     make -j"$JOBS"

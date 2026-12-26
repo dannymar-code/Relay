@@ -44,6 +44,8 @@ class CastingTest {
 
         var media: TvMedia? = null
         var loads = 0
+        var seeks = 0
+        var hangsOnSeek = false
         @Volatile var problem: String? = null
         @Volatile var subtitles: String? = null
 
@@ -97,7 +99,11 @@ class CastingTest {
 
         override fun play() { onlyMainThread(); player.status(media!!.url, TvStatus.PLAYING) }
         override fun pause() { onlyMainThread(); player.status(media!!.url, TvStatus.PAUSED) }
-        override fun seek(positionMs: Long) { onlyMainThread(); watch(media!!, positionMs) }
+        override fun seek(positionMs: Long) {
+            onlyMainThread()
+            seeks++
+            if (hangsOnSeek) player.status(media!!.url, TvStatus.BUFFERING) else watch(media!!, positionMs)
+        }
         override fun stop() = onlyMainThread()
         override fun setVolume(volume: Float) = onlyMainThread()
     }
@@ -157,7 +163,7 @@ class CastingTest {
         waitFor("pause") { it.now?.phase == Phase.PAUSED }
         onMain { player.togglePause() }
         onMain { player.seekTo(13_000) }
-        waitFor("seek") { it.now?.phase == Phase.PLAYING && it.now!!.positionMs == 13_000L }
+        waitFor("seek") { tv.seeks == 1 && it.now?.phase == Phase.PLAYING && it.now!!.positionMs == 13_000L }
         assertNull(tv.problem)
         onMain { player.stop() }
         assertNull(player.state.value.now)
@@ -171,6 +177,30 @@ class CastingTest {
     @Test fun castsHevcByConverting() {
         play("hevc_dts.mkv")
         assertEquals(Mode.CONVERT, mode())
+    }
+
+    @Test fun jumpsFarIntoALongFilm() {
+        play("long_hevc.mkv")
+        for ((count, seconds) in listOf(600L, 1500L, 30L).withIndex()) {
+            val begun = System.currentTimeMillis()
+            onMain { player.seekTo(seconds * 1000) }
+            waitFor("jump to $seconds s") { tv.seeks == count + 1 && it.now?.phase == Phase.PLAYING }
+            assertNull(tv.problem)
+            assertEquals(seconds * 1000, player.state.value.now!!.positionMs)
+            Log.i("RelayTest", "jump to $seconds s took ${System.currentTimeMillis() - begun} ms")
+        }
+        val alike = player.measureSimilarity()
+        Log.i("RelayTest", "figures ${player.liveFigures()}, similarity $alike")
+        assertTrue("similarity $alike", alike!! > 0.8)
+        Log.i("RelayTest", "activity:\n${player.recentActivity()}")
+    }
+
+    @Test fun startsAgainWhenTheTvGetsStuck() {
+        play("h264_ac3.mkv")
+        tv.hangsOnSeek = true
+        onMain { player.seekTo(12_000) }
+        waitFor("the TV to be sent the video again") { tv.loads == 2 && it.now?.phase == Phase.PLAYING }
+        assertEquals(12_000L, tv.media!!.startMs)
     }
 
     @Test fun sendsSubtitles() {

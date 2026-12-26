@@ -5,7 +5,11 @@ import android.net.Uri
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.dannymarcode.relay.core.AudioTrack
@@ -15,6 +19,7 @@ import io.github.dannymarcode.relay.core.MediaInfo
 import io.github.dannymarcode.relay.core.MediaServer
 import io.github.dannymarcode.relay.core.Mode
 import io.github.dannymarcode.relay.core.Planner
+import io.github.dannymarcode.relay.core.Quality
 import io.github.dannymarcode.relay.core.SubtitleTrack
 import io.github.dannymarcode.relay.core.Tools
 import io.github.dannymarcode.relay.core.VideoTrack
@@ -49,7 +54,7 @@ class OnDeviceTest {
         val info = tools.probe(entry.sourceUrl())
         val plan = Planner.plan(info, asset, DeviceProfile())
         assertEquals(expected, plan.mode)
-        val session = HlsSession(plan, tools, File(context.cacheDir, "test"), entry::sourceUrl)
+        val session = HlsSession(plan, tools, File(context.cacheDir, "test"), sourceUrl = entry::sourceUrl)
         entry.serveSession(session)
         try {
             session.prepare(0)
@@ -74,9 +79,13 @@ class OnDeviceTest {
     private val info = MediaInfo(
         "matroska,webm", 6960.0, VideoTrack(0, "h264", 100, 41, 1920, 804, "yuv420p", 23.976, false, false, 0),
         listOf(AudioTrack(1, "ac3", 0, 6, 48000, true, "eng", ""), AudioTrack(2, "aac", 1, 2, 48000, false, "jpn", "")),
-        listOf(SubtitleTrack(3, "subrip", true, false, false, "eng", "")), emptyList(),
+        listOf(SubtitleTrack(3, "subrip", true, false, false, "eng", "")),
+        (0..1739).map { it * 4.0 },
     )
     private val video = Video(Uri.EMPTY, "Harbour Lights (2024) 1080p.mkv", 4_310_000_000)
+
+    private val plan = Planner.plan(info, video.fileName, DeviceProfile())
+    private val tv = PlayerState(device = "Living Room TV", deviceModel = "Chromecast", volume = 0.5f)
 
     private fun screenshot(name: String) {
         compose.waitForIdle()
@@ -87,17 +96,34 @@ class OnDeviceTest {
     @Test fun showsPlayer() {
         val now = NowPlaying(
             video, info, Tracks(info.audio[0], Subtitles.Embedded(info.subtitles[0])), Phase.PLAYING,
-            mode = Mode.REPACKAGE, positionMs = 2_520_000, durationMs = 6_960_000,
+            plan = plan, positionMs = 2_520_000, durationMs = 6_960_000,
         )
-        compose.setContent { RelayTheme { PlayerPage(now, PlayerState(device = "Living Room TV", now = now, volume = 0.5f), RelayActions()) {} } }
+        compose.setContent { RelayTheme { PlayerPage(now, tv.copy(now = now), RelayActions()) {} } }
         screenshot("player")
     }
 
     @Test fun showsDetails() {
-        val selection = Selection(video, info, Mode.REPACKAGE, Tracks(info.audio[0]), resumeAtMs = 2_520_000)
+        val selection = Selection(video, info, plan, Tracks(info.audio[0]), resumeAtMs = 2_520_000)
         compose.setContent {
-            RelayTheme { androidx.compose.material3.Surface { SelectionDetails(selection, "Living Room TV", RelayActions()) } }
+            RelayTheme { androidx.compose.material3.Surface { SelectionDetails(selection, tv, RelayActions()) } }
         }
         screenshot("details")
+    }
+
+    @Test fun showsFullDetailsWhenAsked() {
+        val converted = Planner.plan(info, video.fileName, DeviceProfile(), atLeast = Mode.CONVERT)
+        val now = NowPlaying(video, info, Tracks(info.audio[0]), Phase.PLAYING, plan = converted, durationMs = 6_960_000)
+        val actions = RelayActions(
+            liveFigures = { LiveFigures(2.4, 8_200_000, Quality.FULL_HD) }, measureSimilarity = { 0.986 },
+        )
+        compose.setContent { RelayTheme { PlayerPage(now, tv.copy(now = now), actions) {} } }
+        compose.onNodeWithContentDescription("Details", useUnmergedTree = true).performScrollTo().performClick()
+        for (words in listOf("What you'll see", "98.6% like the original", "Living Room TV", "8.2 Mbps", "2.4 times")) {
+            compose.waitUntil(10_000) { compose.onAllNodesWithText(words, substring = true).fetchSemanticsNodes().isNotEmpty() }
+        }
+        instrumentation.waitForIdleSync()
+        instrumentation.uiAutomation.takeScreenshot()?.let { picture ->
+            File(context.getExternalFilesDir(null), "full-details.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
     }
 }

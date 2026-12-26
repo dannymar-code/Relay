@@ -4,9 +4,8 @@ import java.util.Locale
 
 /** How hard the phone works when converting. */
 enum class Quality(val maxHeight: Int, val preset: String, val maxRate: Int) {
-    FULL_HD(1080, "superfast", 9000),
-    LIGHT(720, "ultrafast", 6000),
-}
+    FULL_HD(1080, "superfast", 12000),
+    LIGHT(720, "ultrafast", 6000),}
 
 /** Builds FFmpeg command lines. Kept free of Android so it can be tested on a desktop. */
 object Commands {
@@ -20,10 +19,12 @@ object Commands {
         val origin = plan.segments[first].start
         val video = plan.info.video!!
         val copy = plan.mode == Mode.REPACKAGE
+        val halfFrame = 0.5 / Output.of(video, plan.device, quality).rate.fps
 
         add("-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-copyts", "-start_at_zero")
-        // Land just past the keyframe so rounding can't select the one before.
-        if (first > 0) add("-ss", seconds(if (copy) origin + 0.02 else origin))
+        // Copying: land just past the keyframe so rounding can't select the one before.
+        // Converting: land just before the frame so rounding can't drop it.
+        if (first > 0) add("-ss", seconds(if (copy) origin + 0.02 else origin - halfFrame))
         add("-i", input)
 
         val burnIn = plan.burnIn
@@ -43,17 +44,22 @@ object Commands {
             add("-c:v", "copy")
         } else {
             add(
-                "-c:v", "libx264", "-preset", quality.preset, "-crf", "22",
+                "-c:v", "libx264", "-preset", quality.preset, "-crf", "20",
                 "-maxrate", "${quality.maxRate}k", "-bufsize", "${quality.maxRate * 3 / 2}k",
                 "-profile:v", "high", "-level", "4.1", "-sc_threshold", "0", "-g", "600",
+                // Without B-frames, picture and sound start together in every segment. Otherwise players
+                // need the segment before the one they want, which doubles the wait after a jump.
+                "-bf", "0",
             )
-            if (laterStarts.isNotEmpty()) add("-force_key_frames", laterStarts.joinToString(",", transform = ::seconds))
+            if (laterStarts.isNotEmpty()) add("-force_key_frames", laterStarts.joinToString(",") { seconds(it - halfFrame) })
         }
         if (plan.audio != null) {
             add("-af", "aresample=async=1000", "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k")
         }
 
         add("-max_muxing_queue_size", "4096", "-f", "segment", "-segment_format", "mpegts")
+        // One continuous stream cut into files, rather than a new stream in each, which players can trip over.
+        add("-individual_header_trailer", "0")
         if (laterStarts.isEmpty()) {
             add("-segment_time", "1000000")
         } else {
@@ -70,27 +76,39 @@ object Commands {
 
     private fun videoFilter(plan: Plan, quality: Quality): String {
         val video = plan.info.video!!
-        val height = minOf(quality.maxHeight, plan.device.maxHeight)
-        val width = height * 16 / 9
-        val filters = mutableListOf<String>()
-        if (video.interlaced) filters += "yadif"
-        val fpsLimit = if (height > 720 && minOf(video.width, video.height) > 720) plan.device.maxFpsFullHd else 60.5
-        // Halving drops every second frame, which stays smooth; 50 becomes 25 and 60 becomes 30.
-        if (video.fps > fpsLimit) {
-            var fps = video.fps
-            while (fps > fpsLimit) fps /= 2
-            filters += "fps=${String.format(Locale.ROOT, "%.4f", fps)}"
+        val output = Output.of(video, plan.device, quality)
+        return listOfNotNull(
+            "yadif".takeIf { video.interlaced },
+            "fps=${output.rate}",
+            "scale=${output.width}:${output.height}",
+            "setsar=1",
+            "format=yuv420p",
+        ).joinToString(",")
+    }
+
+    /**
+     * Compares one second of a converted [segment] with the original and prints how alike they are.
+     * Both are shown at the original's size, so detail lost by shrinking counts too.
+     */
+    fun similarity(plan: Plan, input: String, index: Int, segment: String, quality: Quality): List<String> {
+        val video = plan.info.video!!
+        val rate = Output.of(video, plan.device, quality).rate
+        val size = Output.unscaled(video, rate)
+        val same = "scale=${size.width}:${size.height},setsar=1,format=yuv420p,setpts=PTS-STARTPTS"
+        val start = plan.segments[index].start
+        return buildList {
+            add("-hide_banner", "-nostdin", "-copyts", "-start_at_zero")
+            if (index > 0) add("-ss", seconds(start - 0.5 / rate.fps))
+            add("-i", input, "-i", segment, "-filter_complex")
+            val deinterlace = if (video.interlaced) "yadif," else ""
+            add("[0:${video.index}]${deinterlace}fps=$rate,$same[a];[1:v]$same[b];[b][a]ssim=shortest=1")
+            add("-frames:v", rate.fps.toInt().coerceAtLeast(1).toString(), "-an", "-f", "null", "-")
         }
-        val fit = "min(1,min($width/(iw*sar),$height/ih))"
-        filters += "scale=w='trunc($fit*iw*sar/2)*2':h='trunc($fit*ih/2)*2'"
-        filters += "setsar=1"
-        filters += "format=yuv420p"
-        return filters.joinToString(",")
     }
 
     private fun MutableList<String>.add(vararg args: String) {
         addAll(args)
     }
 
-    private fun seconds(value: Double) = String.format(Locale.ROOT, "%.3f", value)
+    private fun seconds(value: Double) = String.format(Locale.ROOT, "%.6f", value)
 }

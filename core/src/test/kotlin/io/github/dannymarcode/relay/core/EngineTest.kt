@@ -10,6 +10,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.concurrent.CompletableFuture
 import kotlin.math.abs
 
 /**
@@ -83,7 +84,7 @@ class EngineTest {
         entry = server.publish(FileSource(file))
         val made = plan(Tools(ffmpeg, probe).probe(entry.sourceUrl()))
         assertEquals(expected, made.mode)
-        val active = HlsSession(made, Tools(ffmpeg, probe), File(work, "hls"), entry::sourceUrl)
+        val active = HlsSession(made, Tools(ffmpeg, probe), File(work, "hls"), sourceUrl = entry::sourceUrl)
         session = active
         entry.serveSession(active)
 
@@ -153,6 +154,37 @@ class EngineTest {
             "s.mkv", 13, "s=1920x1080:r=60", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "libopus",
         )
         checkPlayback(file, Mode.CONVERT, simplePlan(file.name))
+    }
+
+    /** Some TVs keep asking for the old place for a moment after a jump. Both requests must be answered. */
+    @Test fun jumpingDoesNotFailRequestsAlreadyWaiting() {
+        val file = sample(
+            "j.mkv", 80, "s=1280x720:r=24", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none", "-c:a", "ac3",
+        )
+        entry = server.publish(FileSource(file))
+        val made = simplePlan(file.name)(Tools(ffmpeg, probe).probe(entry.sourceUrl()))
+        val active = HlsSession(made, Tools(ffmpeg, probe), File(work, "hls"), sourceUrl = entry::sourceUrl)
+        session = active
+        entry.serveSession(active)
+        val url = { n: Int -> entry.playlistUrl("127.0.0.1").replace("index.m3u8", "$n.ts") }
+        active.prepare(0)
+
+        val near = CompletableFuture.supplyAsync { fetch(url(3)).first }
+        Thread.sleep(50)
+        val far = CompletableFuture.supplyAsync { fetch(url(15)).first }
+        assertEquals(200, near.get())
+        assertEquals(200, far.get())
+
+        assertTrue(active.prepareJump(9))
+        val begun = System.nanoTime()
+        assertEquals(200, fetch(url(9)).first)
+        assertTrue("a prepared jump should be instant", System.nanoTime() - begun < 500_000_000)
+
+        val alike = active.similarity(entry.sourceUrl())!!
+        assertTrue("similarity $alike", alike > 0.9)
+
+        // Someone who hangs up shouldn't be waited for.
+        assertEquals(null, active.segment(18) { true })
     }
 
     @Test fun servesPlainMp4WithRanges() {

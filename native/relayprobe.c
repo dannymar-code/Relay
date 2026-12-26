@@ -122,9 +122,10 @@ int main(int argc, char **argv) {
             int interlaced = p->field_order != AV_FIELD_UNKNOWN &&
                              p->field_order != AV_FIELD_PROGRESSIVE;
             int hdr = p->color_trc == AVCOL_TRC_SMPTE2084 || p->color_trc == AVCOL_TRC_ARIB_STD_B67;
-            printf("video\t%u\t%s\t%d\t%d\t%d\t%d\t%s\t%.4f\t%d\t%d\t%d\n", i, codec, p->profile,
+            printf("video\t%u\t%s\t%d\t%d\t%d\t%d\t%s\t%.6f\t%d\t%d\t%d\t%.6f\n", i, codec, p->profile,
                    p->level, p->width, p->height, d ? d->name : "",
-                   r.den ? av_q2d(r) : 0.0, interlaced, hdr, rotation(p));
+                   r.den ? av_q2d(r) : 0.0, interlaced, hdr, rotation(p),
+                   p->sample_aspect_ratio.num ? av_q2d(p->sample_aspect_ratio) : 1.0);
         } else if (p->codec_type == AVMEDIA_TYPE_AUDIO) {
             printf("audio\t%u\t%s\t%d\t%d\t%d\t%d\t", i, codec, p->profile,
                    p->ch_layout.nb_channels, p->sample_rate, is_default);

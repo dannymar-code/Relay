@@ -9,6 +9,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -115,7 +116,7 @@ class MediaServer : Closeable {
                 item.subtitles?.let { sendBytes(out, request, "text/vtt; charset=utf-8", it.readBytes()) } ?: notFound(out)
             name.endsWith(".ts") && segment != null && session != null -> {
                 // Open before anything can delete it; the data stays readable afterwards.
-                val file = session.segment(segment)
+                val file = session.segment(segment) { hasLeft(client) }
                 val stream = file?.let { runCatching { it.inputStream() }.getOrNull() } ?: return notFound(out)
                 stream.use {
                     respond(out, 200, "video/mp2t", it.channel.size())
@@ -124,6 +125,16 @@ class MediaServer : Closeable {
             }
             else -> notFound(out)
         }
+    }
+
+    /** Whether the other end gave up waiting, which players do when jumping elsewhere. */
+    private fun hasLeft(client: Socket): Boolean = try {
+        client.soTimeout = 1
+        client.getInputStream().read() < 0
+    } catch (_: SocketTimeoutException) {
+        false
+    } catch (_: IOException) {
+        true
     }
 
     private fun readRequest(client: Socket): Request? {

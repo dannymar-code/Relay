@@ -1,7 +1,9 @@
 package io.github.dannymarcode.relay.core
 
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** How a video gets to the TV, cheapest first. */
 enum class Mode {
@@ -34,6 +36,60 @@ data class DeviceProfile(
                 // Generations 1 to 3 all call themselves "Chromecast".
                 else -> DeviceProfile()
             }
+        }
+    }
+}
+
+/** A frame rate as an exact fraction, because 23.976 is really 24000/1001 and the difference adds up. */
+data class Rate(val frames: Int, val per: Int) {
+    val fps: Double get() = frames.toDouble() / per
+    override fun toString() = "$frames/$per"
+
+    companion object {
+        private val standard =
+            listOf(24000 to 1001, 24 to 1, 25 to 1, 30000 to 1001, 30 to 1, 48 to 1, 50 to 1, 60000 to 1001, 60 to 1)
+                .map { Rate(it.first, it.second) }
+
+        /** The steady rate to convert to. Phones record at a wandering rate, which gets rounded to a normal one. */
+        fun steady(fps: Double, limit: Double): Rate {
+            val nearest = standard.minBy { abs(it.fps - fps) }
+            var rate = when {
+                fps <= 0 -> Rate(30, 1)
+                abs(nearest.fps - fps) / fps < 0.02 -> nearest
+                fps > 23 -> standard.firstOrNull { it.fps >= fps } ?: Rate((fps * 1000).roundToInt(), 1000)
+                else -> Rate((fps * 1000).roundToInt(), 1000)
+            }
+            // Halving drops every second frame, which stays smooth.
+            while (rate.fps > limit) rate = if (rate.frames % 2 == 0) rate.copy(frames = rate.frames / 2) else rate.copy(per = rate.per * 2)
+            return rate
+        }
+    }
+}
+
+/** What the converter produces. */
+data class Output(val width: Int, val height: Int, val rate: Rate) {
+    companion object {
+        fun of(video: VideoTrack, device: DeviceProfile, quality: Quality): Output {
+            val height = min(quality.maxHeight, device.maxHeight)
+            return fit(video, height * 16.0 / 9, height.toDouble(), rate(video, device))
+        }
+
+        fun unscaled(video: VideoTrack, rate: Rate) = fit(video, Double.MAX_VALUE, Double.MAX_VALUE, rate)
+
+        private fun fit(video: VideoTrack, maxWidth: Double, maxHeight: Double, rate: Rate): Output {
+            val sideways = video.rotation % 180 != 0
+            val width = if (sideways) video.height.toDouble() else video.width * video.pixelShape
+            val height = if (sideways) video.width * video.pixelShape else video.height.toDouble()
+            val scale = min(1.0, min(maxWidth / width, maxHeight / height))
+            // H.264 needs even sizes.
+            val even = { size: Double -> max(2, (size * scale / 2 + 0.001).toInt() * 2) }
+            return Output(even(width), even(height), rate)
+        }
+
+        /** Doesn't depend on the quality: dropping to 720p part way mustn't move the segment boundaries. */
+        private fun rate(video: VideoTrack, device: DeviceProfile): Rate {
+            val large = min(video.width, video.height) > 720 && min(Quality.FULL_HD.maxHeight, device.maxHeight) > 720
+            return Rate.steady(video.fps, if (large) device.maxFpsFullHd else 60.5)
         }
     }
 }
@@ -91,7 +147,7 @@ object Planner {
         ) {
             copySegments(info.keyframes, info.duration)?.let { return result(Mode.REPACKAGE, HLS_TYPE, it) }
         }
-        return result(Mode.CONVERT, HLS_TYPE, evenSegments(info.duration))
+        return result(Mode.CONVERT, HLS_TYPE, evenSegments(info.duration, Output.of(video, device, Quality.FULL_HD).rate))
     }
 
     private fun fits(video: VideoTrack, device: DeviceProfile): Boolean {
@@ -132,9 +188,15 @@ object Planner {
         return toSegments(starts, duration).takeIf { all -> all.all { it.duration <= MAX_KEYFRAME_GAP } }
     }
 
-    internal fun evenSegments(duration: Double): List<Segment> {
-        val count = max(1, (duration / SEGMENT_SECONDS).toInt())
-        return toSegments((0 until count).map { it * SEGMENT_SECONDS }.toMutableList(), duration)
+    /**
+     * Converted video is cut after a whole number of frames. Players place each segment at the time
+     * the playlist gives, so if that were even slightly off there would be a stutter at every join.
+     */
+    internal fun evenSegments(duration: Double, rate: Rate): List<Segment> {
+        val frames = max(1, (SEGMENT_SECONDS * rate.fps).roundToInt())
+        val length = frames.toDouble() * rate.per / rate.frames
+        val count = max(1, (duration / length).toInt())
+        return toSegments((0 until count).map { it.toDouble() * frames * rate.per / rate.frames }.toMutableList(), duration)
     }
 
     private fun toSegments(starts: MutableList<Double>, duration: Double): List<Segment> {

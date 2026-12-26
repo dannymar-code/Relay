@@ -3,6 +3,7 @@ package io.github.dannymarcode.relay.ui
 import io.github.dannymarcode.relay.Subtitles
 import io.github.dannymarcode.relay.core.AudioTrack
 import io.github.dannymarcode.relay.core.Mode
+import io.github.dannymarcode.relay.core.Report
 import io.github.dannymarcode.relay.core.SubtitleTrack
 import io.github.dannymarcode.relay.core.VideoTrack
 import java.util.Locale
@@ -24,16 +25,8 @@ private fun language(code: String): String? {
     return locale.getDisplayLanguage(Locale.ENGLISH).takeIf { it.isNotBlank() } ?: code
 }
 
-private fun channels(count: Int) = when (count) {
-    1 -> "Mono"
-    2 -> "Stereo"
-    6 -> "5.1"
-    8 -> "7.1"
-    else -> "$count channels"
-}
-
 fun label(track: AudioTrack, position: Int): String =
-    listOfNotNull(language(track.language) ?: "Track ${position + 1}", track.title.ifBlank { null }, channels(track.channels))
+    listOfNotNull(language(track.language) ?: "Track ${position + 1}", track.title.ifBlank { null }, Report.channels(track.channels))
         .joinToString(" · ")
 
 fun label(track: SubtitleTrack, position: Int): String = listOfNotNull(
@@ -49,13 +42,6 @@ fun label(subtitles: Subtitles, all: List<SubtitleTrack>): String = when (subtit
 }
 
 fun describe(video: VideoTrack): String {
-    val codec = when (video.codec) {
-        "h264" -> "H.264"
-        "hevc" -> "H.265"
-        "mpeg4" -> "MPEG-4"
-        "mpeg2video" -> "MPEG-2"
-        else -> video.codec.uppercase()
-    }
     val lines = minOf(video.width, video.height)
     val size = when {
         // Widescreen films have fewer lines than their nominal size.
@@ -64,7 +50,7 @@ fun describe(video: VideoTrack): String {
         maxOf(video.width, video.height) >= 1260 || lines >= 700 -> "720p"
         else -> "${lines}p"
     }
-    return "$size $codec"
+    return "$size ${Report.codec(video.codec)}"
 }
 
 fun explain(mode: Mode): String = when (mode) {

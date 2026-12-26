@@ -12,7 +12,11 @@ data class VideoTrack(
     val interlaced: Boolean,
     val hdr: Boolean,
     val rotation: Int,
-)
+    /** Width of one pixel relative to its height. DVDs and old TV recordings don't use square ones. */
+    val pixelShape: Double = 1.0,
+) {
+    val bitDepth: Int get() = Regex("p(\\d+)[lb]e$").find(pixelFormat)?.groupValues?.get(1)?.toInt() ?: 8
+}
 
 data class AudioTrack(
     val index: Int,
@@ -73,6 +77,7 @@ data class MediaInfo(
                         index = f[1].toInt(), codec = f[2], profile = f[3].toInt(), level = f[4].toInt(),
                         width = f[5].toInt(), height = f[6].toInt(), pixelFormat = f[7], fps = f[8].toDouble(),
                         interlaced = f[9] == "1", hdr = f[10] == "1", rotation = f[11].toInt(),
+                        pixelShape = f.getOrNull(12)?.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0,
                     )
                     "audio" -> audio += AudioTrack(
                         index = f[1].toInt(), codec = f[2], profile = f[3].toInt(), channels = f[4].toInt(),

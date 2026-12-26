@@ -75,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.dannymarcode.relay.LiveFigures
 import io.github.dannymarcode.relay.NowPlaying
 import io.github.dannymarcode.relay.Phase
 import io.github.dannymarcode.relay.PlayerState
@@ -85,6 +86,7 @@ import io.github.dannymarcode.relay.Tracks
 import io.github.dannymarcode.relay.Video
 import io.github.dannymarcode.relay.core.MediaInfo
 import io.github.dannymarcode.relay.core.Mode
+import io.github.dannymarcode.relay.core.Plan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -103,6 +105,10 @@ class RelayActions(
     val convertInstead: () -> Unit = {},
     val retry: () -> Unit = {},
     val stop: () -> Unit = {},
+    val liveFigures: () -> LiveFigures? = { null },
+    /** Slow, so not for the main thread. */
+    val measureSimilarity: () -> Double? = { null },
+    val recentActivity: () -> String = { "" },
 )
 
 @Composable
@@ -128,6 +134,7 @@ fun RelayScreen(
                         Icon(painterResource(R.drawable.ic_folder), contentDescription = "Browse files")
                     }
                     castButton()
+                    MoreMenu()
                 },
             )
         },
@@ -157,7 +164,7 @@ fun RelayScreen(
             onDismissRequest = actions.dismissSelection,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) { SelectionDetails(selection, state.device, actions) }
+        ) { SelectionDetails(selection, state, actions) }
     }
 
     AnimatedVisibility(playerOpen && now != null, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
@@ -245,7 +252,8 @@ private fun Thumbnail(video: Video, modifier: Modifier) {
 }
 
 @Composable
-fun SelectionDetails(selection: Selection, device: String?, actions: RelayActions) {
+fun SelectionDetails(selection: Selection, state: PlayerState, actions: RelayActions) {
+    val device = state.device
     val info = selection.info
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp, 0.dp, 24.dp, 24.dp).navigationBarsPadding(),
@@ -264,9 +272,7 @@ fun SelectionDetails(selection: Selection, device: String?, actions: RelayAction
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(facts.joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    selection.mode?.let {
-                        Text(explain(it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    selection.plan?.let { HowItPlays(it, selection.video, state, null, actions) }
                 }
                 TrackPickers(info, selection.tracks, actions.changeSelection, actions.pickSubtitles)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -356,8 +362,8 @@ private fun MiniPlayer(now: NowPlaying, device: String?, actions: RelayActions, 
     }
 }
 
-private fun status(now: NowPlaying, device: String?): String = when (now.phase) {
-    Phase.PREPARING, Phase.FAILED -> now.message
+private fun status(now: NowPlaying, device: String?): String = if (now.message.isNotEmpty()) now.message else when (now.phase) {
+    Phase.PREPARING, Phase.FAILED -> ""
     Phase.BUFFERING -> "Loading on ${device ?: "TV"}"
     Phase.PLAYING -> "Playing on ${device ?: "TV"}"
     Phase.PAUSED -> "Paused on ${device ?: "TV"}"
@@ -423,10 +429,10 @@ fun PlayerPage(now: NowPlaying, state: PlayerState, actions: RelayActions, onClo
                 }
             }
             now.info?.let { TrackPickers(it, now.tracks, actions.changeTracks, actions.pickSubtitles) }
-            now.mode?.let { mode ->
+            now.plan?.let { plan ->
                 Column {
-                    Text(explain(mode), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (mode != Mode.CONVERT && ready) {
+                    HowItPlays(plan, now.video, state, now, actions)
+                    if (plan.mode != Mode.CONVERT && ready) {
                         TextButton(actions.convertInstead, contentPadding = PaddingValues(0.dp)) {
                             Text("Picture or sound not right? Convert it")
                         }
@@ -436,6 +442,24 @@ fun PlayerPage(now: NowPlaying, state: PlayerState, actions: RelayActions, onClo
             Spacer(Modifier.height(8.dp))
         }
     }
+}
+
+/** One line on how the video gets to the TV, which opens the full story when tapped. */
+@Composable
+private fun HowItPlays(plan: Plan, video: Video, state: PlayerState, now: NowPlaying?, actions: RelayActions) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .clickable(onClickLabel = "Show details") { open = true }.heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            explain(plan.mode), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Icon(painterResource(R.drawable.ic_info), "Details", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (open) DetailsDialog(plan, video, state, now, actions) { open = false }
 }
 
 @Composable

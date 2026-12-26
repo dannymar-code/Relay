@@ -91,6 +91,9 @@ class MainActivity : AppCompatActivity() {
             convertInstead = player::convertInstead,
             retry = player::retry,
             stop = player::stop,
+            liveFigures = player::liveFigures,
+            measureSimilarity = player::measureSimilarity,
+            recentActivity = player::recentActivity,
         )
 
         setContent {

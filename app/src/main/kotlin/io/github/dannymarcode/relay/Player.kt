@@ -2,7 +2,9 @@ package io.github.dannymarcode.relay
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
+import io.github.dannymarcode.relay.core.ActivityLog
 import io.github.dannymarcode.relay.core.DeviceProfile
 import io.github.dannymarcode.relay.core.HlsSession
 import io.github.dannymarcode.relay.core.MediaException
@@ -17,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +34,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.Charset
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 /**
  * Sends videos to the TV and keeps track of what it is doing.
@@ -62,13 +66,22 @@ class Player(private val context: Context) {
     private var selectJob: Job? = null
     private var playJob: Job? = null
     private var attempt: Attempt? = null
+    private var jumpJob: Job? = null
+    private var stallJob: Job? = null
+    private var recoveries = 0
+    private val log = ActivityLog()
+
+    /** Where a jump is heading. The TV keeps reporting the old place until it gets there. */
+    private var jumpingTo: Long? = null
+    private var jumpSentAt = Long.MAX_VALUE
 
     /** One try at playing a video in one particular way. */
     private class Attempt(val entry: MediaServer.Entry, val folder: File) {
         var plan: Plan? = null
         var url: String? = null
         var failed = false
-        private var session: HlsSession? = null
+        @Volatile var session: HlsSession? = null
+            private set
         private var closed = false
 
         @Synchronized fun use(session: HlsSession) {
@@ -105,7 +118,7 @@ class Player(private val context: Context) {
                     val entry = server.publish(ContentSource(context, video.uri))
                     try {
                         val info = tools.probe(entry.sourceUrl())
-                        info to Planner.plan(info, video.fileName, deviceProfile()).mode
+                        info to Planner.plan(info, video.fileName, deviceProfile())
                     } finally {
                         entry.withdraw()
                     }
@@ -116,9 +129,9 @@ class Player(private val context: Context) {
                 val selection = state.selection?.takeIf { it.video == video } ?: return@update state
                 state.copy(
                     selection = result.fold(
-                        onSuccess = { (info, mode) ->
+                        onSuccess = { (info, plan) ->
                             selection.copy(
-                                info = info, mode = mode, tracks = Tracks(info.defaultAudio, defaultSubtitles(info)),
+                                info = info, plan = plan, tracks = Tracks(info.defaultAudio, defaultSubtitles(info)),
                                 resumeAtMs = savedPosition(video, info),
                             )
                         },
@@ -149,6 +162,7 @@ class Player(private val context: Context) {
         val from = if (fromStart) 0 else selection.resumeAtMs
         val begin = {
             dismissSelection()
+            recoveries = 0
             start(selection.video, selection.info, selection.tracks, from, Mode.DIRECT)
         }
         if (tv != null) {
@@ -180,10 +194,45 @@ class Player(private val context: Context) {
         if (state.value.now?.phase == Phase.PAUSED) tv.play() else tv.pause()
     }
 
+    /**
+     * Jumps to [positionMs]. If the phone has to convert or repackage that part first,
+     * the TV carries on until it's ready instead of sitting on a loading circle.
+     */
     fun seekTo(positionMs: Long) {
         val now = state.value.now ?: return
+        val current = attempt ?: return
         val target = positionMs.coerceIn(0, (now.durationMs - 1000).coerceAtLeast(0))
+        jumpingTo = target
+        jumpSentAt = Long.MAX_VALUE
+        recoveries = 0
         updateNow { it.copy(positionMs = target) }
+        log.add("jump to ${target / 1000} s")
+
+        jumpJob?.cancel()
+        val session = current.session
+        val plan = current.plan
+        if (session == null || plan == null) {
+            sendJump(target)
+            return
+        }
+        updateNow { it.copy(message = "Getting that part ready") }
+        jumpJob = scope.launch {
+            val seconds = target / 1000.0
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    session.prepareJump(plan.segmentAt(seconds))
+                    // Near the end of a segment the TV needs the next one almost at once.
+                    session.segment(plan.segmentAt(seconds + 1.5))
+                }
+            }
+            if (current !== attempt) return@launch
+            updateNow { it.copy(message = "") }
+            sendJump(target)
+        }
+    }
+
+    private fun sendJump(target: Long) {
+        jumpSentAt = SystemClock.elapsedRealtime()
         tv?.seek(target)
     }
 
@@ -205,6 +254,10 @@ class Player(private val context: Context) {
     }
 
     private fun closeAttempt() {
+        jumpJob?.cancel()
+        stallJob?.cancel()
+        stallJob = null
+        jumpingTo = null
         val old = attempt ?: return
         attempt = null
         // Stopping the converter can take a moment.
@@ -253,7 +306,7 @@ class Player(private val context: Context) {
         }
         val plan = Planner.plan(info, video.fileName, device, audio, burnIn, atLeast)
         current.plan = plan
-        updateNow { it.copy(info = info, mode = plan.mode, durationMs = info.durationMs, tracks = tracks.copy(audio = audio)) }
+        updateNow { it.copy(info = info, plan = plan, durationMs = info.durationMs, tracks = tracks.copy(audio = audio)) }
 
         if (embedded?.isText == true) {
             say("Getting the subtitles")
@@ -268,7 +321,7 @@ class Player(private val context: Context) {
             entry.serveDirect(plan.contentType)
         } else {
             say(if (plan.mode == Mode.CONVERT) "Converting the first few seconds" else "Getting the video ready")
-            val session = HlsSession(plan, tools, File(current.folder, "video"), entry::sourceUrl)
+            val session = HlsSession(plan, tools, File(current.folder, "video"), log, entry::sourceUrl)
             current.use(session)
             session.prepare(plan.segmentAt(fromMs / 1000.0)) {
                 say("Your phone can't keep up in 1080p, so switching to 720p")
@@ -281,6 +334,7 @@ class Player(private val context: Context) {
         val tv = tv ?: throw MediaException("The connection to the TV was lost.")
         val plan = current.plan!!
         val url = if (plan.mode == Mode.DIRECT) current.entry.directUrl(host) else current.entry.playlistUrl(host)
+        log.add("sending ${video.fileName} to the TV as ${plan.mode} from ${fromMs / 1000} s")
         current.url = url
 
         val subtitles = tracks.subtitles
@@ -303,6 +357,7 @@ class Player(private val context: Context) {
         val now = state.value.now ?: return
         val mode = current.plan?.mode ?: return
         Log.w(TAG, "TV rejected ${mode.name}: $reason")
+        log.add("TV rejected ${mode.name}: $reason")
         when {
             !current.entry.contacted -> fail(
                 MediaException(
@@ -320,6 +375,7 @@ class Player(private val context: Context) {
 
     private fun fail(error: Throwable) {
         Log.e(TAG, "playback failed", error)
+        log.add("failed: $error ${error.cause?.message.orEmpty().takeLast(300)}")
         closeAttempt()
         updateNow { it.copy(phase = Phase.FAILED, message = explain(error)) }
     }
@@ -373,7 +429,7 @@ class Player(private val context: Context) {
 
     fun connected(tv: Tv) {
         this.tv = tv
-        mutableState.update { it.copy(device = tv.name) }
+        mutableState.update { it.copy(device = tv.name, deviceModel = tv.model) }
         whenConnected?.invoke()
         whenConnected = null
     }
@@ -390,6 +446,12 @@ class Player(private val context: Context) {
 
     fun progress(url: String?, positionMs: Long) {
         if (url == null || url != attempt?.url) return
+        jumpingTo?.let { target ->
+            // Still showing the old place. After a while, believe the TV instead.
+            val patient = jumpSentAt == Long.MAX_VALUE || SystemClock.elapsedRealtime() - jumpSentAt < 20_000
+            if (abs(positionMs - target) > 6_000 && patient) return
+            jumpingTo = null
+        }
         val before = state.value.now?.positionMs ?: 0
         updateNow { if (it.phase == Phase.PLAYING || it.phase == Phase.PAUSED) it.copy(positionMs = positionMs) else it }
         // Save every 10 seconds in case the app is killed.
@@ -400,6 +462,7 @@ class Player(private val context: Context) {
     fun status(url: String?, status: TvStatus) {
         val current = attempt ?: return
         if (current.url == null || url != null && url != current.url) return
+        watchForStall(current, status)
         when (status) {
             TvStatus.BUFFERING -> updateNow { it.copy(phase = Phase.BUFFERING) }
             TvStatus.PLAYING -> updateNow { it.copy(phase = Phase.PLAYING) }
@@ -414,10 +477,43 @@ class Player(private val context: Context) {
         }
     }
 
+    /** If the TV sits loading for too long, send it the video again from the same place, which starts afresh. */
+    private fun watchForStall(current: Attempt, status: TvStatus) {
+        if (status != TvStatus.BUFFERING) {
+            stallJob?.cancel()
+            stallJob = null
+            return
+        }
+        if (stallJob != null) return
+        stallJob = scope.launch {
+            delay(STALL_MS)
+            val now = state.value.now ?: return@launch
+            if (current !== attempt || recoveries >= 2 || jumpJob?.isActive == true) return@launch
+            recoveries++
+            log.add("TV has been loading for ${STALL_MS / 1000} s, so starting it again")
+            start(now.video, now.info, now.tracks, now.positionMs, now.mode ?: Mode.DIRECT, "Your TV got stuck, so starting it again")
+        }
+    }
+
+    // ---- Details for the curious ----
+
+    /** What the converter is managing right now. */
+    fun liveFigures(): LiveFigures? = attempt?.session?.let { LiveFigures(it.speed(), it.bitrate(), it.quality) }
+
+    /** Compares a converted piece with the original, from 0 to 1. Slow, so call it off the main thread. */
+    fun measureSimilarity(): Double? {
+        val current = attempt ?: return null
+        if (current.plan?.mode != Mode.CONVERT) return null
+        return runCatching { current.session?.similarity(current.entry.sourceUrl()) }.getOrNull()
+    }
+
+    fun recentActivity(): String = log.toString()
+
     private fun deviceProfile() = DeviceProfile.forModel(tv?.model)
 
     private companion object {
         const val TAG = "Relay"
+        const val STALL_MS = 25_000L
         val cleanup = Executors.newSingleThreadExecutor()
     }
 }

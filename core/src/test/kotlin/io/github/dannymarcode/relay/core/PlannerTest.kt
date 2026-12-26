@@ -61,7 +61,7 @@ class PlannerTest {
     }
 
     @Test fun segmentsCoverTheWholeVideo() {
-        for (segments in listOf(Planner.evenSegments(61.5), Planner.copySegments(listOf(0.0, 3.0, 9.0, 20.0, 38.0, 55.0, 61.2), 61.5)!!)) {
+        for (segments in listOf(Planner.evenSegments(61.5, Rate(24000, 1001)), Planner.copySegments(listOf(0.0, 3.0, 9.0, 20.0, 38.0, 55.0, 61.2), 61.5)!!)) {
             assertEquals(61.5, segments.sumOf { it.duration }, 1e-6)
             segments.zipWithNext { a, b -> assertEquals(a.start + a.duration, b.start, 1e-6) }
             assertTrue(segments.all { it.duration >= 1.0 })
@@ -72,6 +72,36 @@ class PlannerTest {
     @Test fun picturesAreRefusedClearly() {
         val error = runCatching { mode(info("jpeg_pipe", codec = "mjpeg")) }.exceptionOrNull()
         assertTrue(error is MediaException && "picture" in error.message!!)
+    }
+
+    @Test fun convertedSegmentsAreWholeFrames() {
+        for (rate in listOf(Rate(24000, 1001), Rate(25, 1), Rate(30000, 1001), Rate(60, 1))) {
+            for (segment in Planner.evenSegments(3600.0, rate)) {
+                val frame = segment.start * rate.frames / rate.per
+                assertEquals(Math.rint(frame), frame, 1e-6)
+            }
+        }
+    }
+
+    @Test fun frameRatesAreTidied() {
+        assertEquals(Rate(24000, 1001), Rate.steady(23.976, 30.5))
+        assertEquals(Rate(25, 1), Rate.steady(50.0, 30.5))
+        assertEquals(Rate(30000, 1001), Rate.steady(59.94, 30.5))
+        assertEquals(Rate(30000, 1001), Rate.steady(28.7, 30.5))
+        assertEquals(Rate(30, 1), Rate.steady(0.0, 30.5))
+        assertEquals(15.0, Rate.steady(15.0, 30.5).fps, 1e-9)
+    }
+
+    @Test fun outputSizes() {
+        fun size(width: Int, height: Int, rotation: Int = 0, shape: Double = 1.0, quality: Quality = Quality.FULL_HD) =
+            Output.of(info(width = width, height = height).video!!.copy(rotation = rotation, pixelShape = shape), old, quality)
+                .let { it.width to it.height }
+        assertEquals(1920 to 1080, size(3840, 2160))
+        assertEquals(1920 to 804, size(1920, 804))
+        assertEquals(1280 to 536, size(1920, 804, quality = Quality.LIGHT))
+        assertEquals(606 to 1080, size(1920, 1080, rotation = 90))
+        assertEquals(1024 to 576, size(720, 576, shape = 64.0 / 45))
+        assertEquals(640 to 360, size(640, 360))
     }
 
     @Test fun ranges() {

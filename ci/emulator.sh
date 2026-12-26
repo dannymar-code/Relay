@@ -30,6 +30,16 @@ if grep -q permission_allow_button "$SCREEN.lines"; then
 fi
 show_screen
 
+echo "--- the version number"
+adb shell input keyevent BACK
+adb shell input keyevent BACK
+wait_for 'content-desc="More"' || exit 1
+tap 'content-desc="More"'
+wait_for 'text="About Relay"' || exit 1
+tap 'text="About Relay"'
+wait_for 'text="Version 0' || exit 1
+show_screen
+
 echo "--- on-device tests"
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -r "$APP.test/androidx.test.runner.AndroidJUnitRunner" > "$OUT/tests.txt"

@@ -30,6 +30,13 @@ class Tools(private val ffmpeg: String, private val probe: String) {
         }
     }
 
+    /** How alike a converted segment is to the original, from 0 to 1. Null if it couldn't be measured. */
+    fun similarity(plan: Plan, url: String, index: Int, segment: File, quality: Quality): Double? {
+        val job = start(Commands.similarity(plan, url, index, segment.path, quality))
+        if (!job.process.waitFor(1, TimeUnit.MINUTES)) job.stop()
+        return Regex("SSIM.*All:([0-9.]+)").find(job.errors())?.groupValues?.get(1)?.toDoubleOrNull()
+    }
+
     fun start(arguments: List<String>): Job {
         val process = ProcessBuilder(listOf(ffmpeg) + arguments).start()
         process.outputStream.close()
