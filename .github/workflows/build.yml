@@ -108,3 +108,24 @@ jobs:
         with:
           name: emulator
           path: build/emulator
+
+  # Publishes a direct download once everything above has passed.
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [apk, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: relay-apk
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: 0.1.${{ github.run_number }}
+        run: |
+          # The same file name every time keeps the "latest" link working.
+          mv app-release.apk Relay.apk
+          gh release create "v$VERSION" Relay.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Relay $VERSION" --latest \
+            --notes "Download Relay.apk below and open it on your phone. Needs Android 8 or later."

@@ -4,6 +4,8 @@ An ad-free Android app that casts the videos on your phone to any Chromecast, in
 
 The phone never plays the video. It runs a small web server, tells the Chromecast to play from it, and acts as the remote.
 
+**[Download the latest APK](https://github.com/dannymar-code/Relay/releases/latest/download/Relay.apk)** (Android 8 or later)
+
 ## How a video reaches the TV
 
 Relay picks the lightest way that the TV can handle, and moves to the next one if the TV refuses.
