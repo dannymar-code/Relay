@@ -3,6 +3,7 @@ package io.github.dannymarcode.relay
 import android.content.Context
 import android.graphics.Color
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.google.android.gms.cast.Cast
 import com.google.android.gms.cast.MediaError
 import com.google.android.gms.cast.MediaInfo
@@ -17,7 +18,6 @@ import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import java.net.InetAddress
-import java.util.concurrent.Executors
 
 /** A real TV, through Google's Cast SDK. Create on the main thread. */
 class CastTv(private val session: CastSession, val client: RemoteMediaClient) : Tv {
@@ -75,7 +75,8 @@ class CastConnection(private val context: Context, private val player: Player) {
     private var tv: CastTv? = null
 
     fun open() {
-        CastContext.getSharedInstance(context, Executors.newSingleThreadExecutor())
+        // Older versions of Play services fail unless this runs on the main thread.
+        CastContext.getSharedInstance(context, ContextCompat.getMainExecutor(context))
             .addOnSuccessListener { castContext ->
                 val manager = castContext.sessionManager
                 manager.addSessionManagerListener(sessionListener, CastSession::class.java)

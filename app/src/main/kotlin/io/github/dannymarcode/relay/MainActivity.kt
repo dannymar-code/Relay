@@ -3,9 +3,13 @@ package io.github.dannymarcode.relay
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +30,8 @@ import io.github.dannymarcode.relay.ui.RelayActions
 import io.github.dannymarcode.relay.ui.RelayScreen
 import io.github.dannymarcode.relay.ui.RelayTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -35,6 +41,12 @@ class MainActivity : AppCompatActivity() {
     private var castButton: MediaRouteButton? = null
     private var onSubtitlesPicked: ((Subtitles.External) -> Unit)? = null
 
+    private var refreshJob: Job? = null
+
+    /** Shows new downloads without having to leave the app and come back. */
+    private val libraryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = refreshLibrary(waitMs = 500)
+    }
     private var afterNotificationQuestion: (() -> Unit)? = null
 
     private val askForVideos = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
@@ -104,7 +116,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, libraryObserver)
         refreshLibrary()
+    }
+
+    override fun onStop() {
+        contentResolver.unregisterContentObserver(libraryObserver)
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -122,10 +140,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun openVideo(uri: Uri) = player.select(Library.describe(this, uri))
 
-    private fun refreshLibrary() {
+    /** Changes tend to come in bursts, so [waitMs] lets them settle into one refresh. */
+    private fun refreshLibrary(waitMs: Long = 0) {
         canReadVideos = hasVideoPermission()
         if (!canReadVideos) return
-        lifecycleScope.launch {
+        refreshJob?.cancel()
+        refreshJob = lifecycleScope.launch {
+            delay(waitMs)
             videos = withContext(Dispatchers.IO) { runCatching { Library.videos(this@MainActivity) }.getOrDefault(emptyList()) }
         }
     }

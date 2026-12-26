@@ -56,7 +56,9 @@ echo "--- app messages"
 grep -E 'FATAL|AndroidRuntime: (FATAL|java|Caused|	at io.github)| [EWI] Relay' "$OUT/logcat.txt" | head -60
 
 echo "--- segments made on the device"
+# Android 11 doesn't let adb copy these off, so there may be none.
 for file in "$OUT"/files/*.ts; do
+    [ -e "$file" ] || continue
     echo "$(basename "$file") $(ffprobe -v error -count_frames -show_entries stream=codec_name,profile,level,width,height,nb_read_frames,channels -of csv=p=0 "$file" | sort -u | tr '\n' ' ')"
 done
 
