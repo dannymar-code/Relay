@@ -1,0 +1,200 @@
+package io.github.dannymarcode.relay
+
+import android.net.Uri
+import android.os.Looper
+import android.util.Log
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.dannymarcode.relay.core.Mode
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.URL
+import kotlin.concurrent.thread
+
+/** Drives the app's real player against a pretend Chromecast, from choosing a file to stopping. */
+@RunWith(AndroidJUnit4::class)
+class CastingTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private lateinit var activity: ActivityScenario<MainActivity>
+    private lateinit var player: Player
+    private lateinit var tv: PretendTv
+
+    /**
+     * Fetches videos over the network as a Chromecast does. Like the Cast SDK, it
+     * refuses to be used from anywhere but the main thread.
+     */
+    private inner class PretendTv(var refusals: Int = 0) : Tv {
+        override val name = "Pretend TV"
+        override val model = "Chromecast"
+        override val address: InetAddress = NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.toList() }.first { it is Inet4Address }
+
+        var media: TvMedia? = null
+        var loads = 0
+        @Volatile var problem: String? = null
+        @Volatile var subtitles: String? = null
+
+        private fun onlyMainThread() = check(Looper.getMainLooper().isCurrentThread) { "Must be called from the main thread." }
+
+        override fun load(media: TvMedia, onResult: (Boolean, String) -> Unit) {
+            onlyMainThread()
+            this.media = media
+            loads++
+            watch(media, media.startMs) { ok -> onResult(ok, "pretend refusal") }
+        }
+
+        /** Loads the five seconds or so after [fromMs], then says it is playing. */
+        private fun watch(media: TvMedia, fromMs: Long, onResult: (Boolean) -> Unit = {}) {
+            player.status(media.url, TvStatus.BUFFERING)
+            thread {
+                val result = runCatching {
+                    media.subtitlesUrl?.let { subtitles = String(fetch(it)) }
+                    val body = fetch(media.url)
+                    if (media.contentType == "application/x-mpegURL") {
+                        val lengths = String(body).lines().filter { it.startsWith("#EXTINF:") }
+                            .map { it.removePrefix("#EXTINF:").removeSuffix(",").toDouble() }
+                        var end = 0.0
+                        val first = lengths.indexOfFirst { end += it; end > fromMs / 1000.0 }
+                        for (n in first..minOf(first + 1, lengths.lastIndex)) {
+                            val segment = fetch(media.url.replace("index.m3u8", "$n.ts"))
+                            check(segment.size > 10_000 && segment.size % 188 == 0) { "segment $n is ${segment.size} bytes" }
+                        }
+                    } else {
+                        check(body.size > 10_000)
+                    }
+                }
+                problem = result.exceptionOrNull()?.toString()
+                val refuse = refusals-- > 0
+                instrumentation.runOnMainSync {
+                    onResult(!refuse)
+                    if (!refuse) {
+                        player.status(media.url, TvStatus.PLAYING)
+                        player.progress(media.url, fromMs)
+                    }
+                }
+            }
+        }
+
+        private fun fetch(url: String): ByteArray {
+            val connection = URL(url).openConnection() as HttpURLConnection
+            check(connection.responseCode == 200) { "$url gave ${connection.responseCode}" }
+            check(connection.getHeaderField("Access-Control-Allow-Origin") == "*")
+            return connection.inputStream.use { it.readBytes() }
+        }
+
+        override fun play() { onlyMainThread(); player.status(media!!.url, TvStatus.PLAYING) }
+        override fun pause() { onlyMainThread(); player.status(media!!.url, TvStatus.PAUSED) }
+        override fun seek(positionMs: Long) { onlyMainThread(); watch(media!!, positionMs) }
+        override fun stop() = onlyMainThread()
+        override fun setVolume(volume: Float) = onlyMainThread()
+    }
+
+    @Before fun openApp() {
+        activity = ActivityScenario.launch(MainActivity::class.java)
+        onMain {
+            player = context.player
+            tv = PretendTv()
+            player.connected(tv)
+        }
+    }
+
+    @After fun closeApp() {
+        onMain { player.disconnected() }
+        activity.close()
+    }
+
+    private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync(action)
+
+    private fun waitFor(what: String, seconds: Int = 90, condition: (PlayerState) -> Boolean) {
+        val end = System.currentTimeMillis() + seconds * 1000
+        while (!condition(player.state.value)) {
+            val now = player.state.value.now
+            check(now?.phase != Phase.FAILED) { "Failed waiting for $what: ${now?.message}. TV: ${tv.problem}" }
+            check(System.currentTimeMillis() < end) { "Gave up waiting for $what. State: ${player.state.value}. TV: ${tv.problem}" }
+            Thread.sleep(50)
+        }
+    }
+
+    private fun open(asset: String): Selection {
+        val file = File(context.cacheDir, asset)
+        instrumentation.context.assets.open(asset).use { input -> file.outputStream().use { input.copyTo(it) } }
+        onMain { player.select(Library.describe(context, Uri.fromFile(file))) }
+        waitFor("$asset to be checked") { it.selection?.info != null || it.selection?.error != null }
+        return player.state.value.selection!!
+    }
+
+    private fun play(asset: String, subtitles: Boolean = false) {
+        val selection = open(asset)
+        assertNull(selection.error)
+        if (subtitles) onMain {
+            player.changeSelection(selection.tracks.copy(subtitles = Subtitles.Embedded(selection.info!!.subtitles.single())))
+        }
+        onMain { player.playSelection(fromStart = true) }
+        waitFor("$asset to play") { it.now?.phase == Phase.PLAYING }
+        assertNull(tv.problem)
+        Log.i("RelayTest", "$asset played as ${player.state.value.now?.mode}")
+    }
+
+    private fun mode() = player.state.value.now?.mode
+
+    @Test fun castsMkvThenPausesSeeksAndStops() {
+        play("h264_ac3.mkv")
+        assertEquals(Mode.REPACKAGE, mode())
+        onMain { player.togglePause() }
+        waitFor("pause") { it.now?.phase == Phase.PAUSED }
+        onMain { player.togglePause() }
+        onMain { player.seekTo(13_000) }
+        waitFor("seek") { it.now?.phase == Phase.PLAYING && it.now!!.positionMs == 13_000L }
+        assertNull(tv.problem)
+        onMain { player.stop() }
+        assertNull(player.state.value.now)
+    }
+
+    @Test fun castsMp4AsItIs() {
+        play("plain.mp4")
+        assertEquals(Mode.DIRECT, mode())
+    }
+
+    @Test fun castsHevcByConverting() {
+        play("hevc_dts.mkv")
+        assertEquals(Mode.CONVERT, mode())
+    }
+
+    @Test fun sendsSubtitles() {
+        play("subtitled.mkv", subtitles = true)
+        assertTrue(tv.subtitles!!.startsWith("WEBVTT") && "Hello there" in tv.subtitles!!)
+    }
+
+    @Test fun triesHarderWhenTheTvRefuses() {
+        tv.refusals = 2
+        play("plain.mp4")
+        assertEquals(3, tv.loads)
+        assertEquals(Mode.CONVERT, mode())
+    }
+
+    @Test fun switchesVideos() {
+        play("h264_ac3.mkv")
+        val first = tv.media!!.url
+        play("plain.mp4")
+        assertTrue(first != tv.media!!.url)
+    }
+
+    @Test fun explainsPictures() {
+        val selection = open("picture.jpg")
+        assertNotNull(selection.error)
+        assertTrue(selection.error!!, "picture" in selection.error!!)
+    }
+}

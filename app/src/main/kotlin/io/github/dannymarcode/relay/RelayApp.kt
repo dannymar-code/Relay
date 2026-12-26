@@ -9,7 +9,7 @@ import com.google.android.gms.cast.framework.SessionProvider
 import com.google.android.gms.cast.framework.media.CastMediaOptions
 
 class RelayApp : Application() {
-    val player by lazy { Player(this) }
+    val player by lazy { Player(this).also { CastConnection(this, it).open() } }
 }
 
 val Context.player: Player get() = (applicationContext as RelayApp).player

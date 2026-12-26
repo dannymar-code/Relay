@@ -1,22 +1,8 @@
 package io.github.dannymarcode.relay
 
 import android.content.Context
-import android.graphics.Color
 import android.net.Uri
 import android.util.Log
-import com.google.android.gms.cast.Cast
-import com.google.android.gms.cast.MediaError
-import com.google.android.gms.cast.MediaInfo as CastMedia
-import com.google.android.gms.cast.MediaLoadRequestData
-import com.google.android.gms.cast.MediaMetadata
-import com.google.android.gms.cast.MediaSeekOptions
-import com.google.android.gms.cast.MediaStatus
-import com.google.android.gms.cast.MediaTrack
-import com.google.android.gms.cast.TextTrackStyle
-import com.google.android.gms.cast.framework.CastContext
-import com.google.android.gms.cast.framework.CastSession
-import com.google.android.gms.cast.framework.SessionManagerListener
-import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import io.github.dannymarcode.relay.core.DeviceProfile
 import io.github.dannymarcode.relay.core.HlsSession
 import io.github.dannymarcode.relay.core.MediaException
@@ -70,8 +56,8 @@ class Player(private val context: Context) {
     /** Fires when the list of TVs should be shown. */
     val chooseDevice: SharedFlow<Unit> = mutableChooseDevice
 
-    private var cast: CastSession? = null
-    private var client: RemoteMediaClient? = null
+    /** Set on the main thread, but read while preparing a video too. */
+    @Volatile private var tv: Tv? = null
     private var whenConnected: (() -> Unit)? = null
     private var selectJob: Job? = null
     private var playJob: Job? = null
@@ -106,7 +92,6 @@ class Player(private val context: Context) {
         // Anything here was left by a run that was killed.
         workFolder.deleteRecursively()
         workFolder.mkdirs()
-        connectToCast()
     }
 
     // ---- Choosing a video ----
@@ -166,7 +151,7 @@ class Player(private val context: Context) {
             dismissSelection()
             start(selection.video, selection.info, selection.tracks, from, Mode.DIRECT)
         }
-        if (cast?.isConnected == true) {
+        if (tv != null) {
             begin()
         } else {
             whenConnected = begin
@@ -191,25 +176,25 @@ class Player(private val context: Context) {
     }
 
     fun togglePause() {
-        val client = client ?: return
-        if (state.value.now?.phase == Phase.PAUSED) client.play() else client.pause()
+        val tv = tv ?: return
+        if (state.value.now?.phase == Phase.PAUSED) tv.play() else tv.pause()
     }
 
     fun seekTo(positionMs: Long) {
         val now = state.value.now ?: return
         val target = positionMs.coerceIn(0, (now.durationMs - 1000).coerceAtLeast(0))
         updateNow { it.copy(positionMs = target) }
-        client?.seek(MediaSeekOptions.Builder().setPosition(target).build())
+        tv?.seek(target)
     }
 
     fun setVolume(volume: Float) {
         mutableState.update { it.copy(volume = volume) }
-        runCatching { cast?.volume = volume.toDouble() }
+        tv?.setVolume(volume)
     }
 
     fun stop() {
         savePosition()
-        client?.takeIf { it.hasMediaSession() }?.stop()
+        tv?.stop()
         clearPlayback()
     }
 
@@ -236,8 +221,8 @@ class Player(private val context: Context) {
 
         playJob = scope.launch {
             try {
-                val device = cast?.castDevice ?: throw MediaException("Connect to a TV first.")
-                val host = withContext(Dispatchers.IO) { MediaServer.addressFacing(device.inetAddress) }
+                val address = (tv ?: throw MediaException("Connect to a TV first.")).address
+                val host = withContext(Dispatchers.IO) { address?.let(MediaServer::addressFacing) }
                     ?: throw MediaException("Your phone isn't on Wi-Fi. Join the same network as your TV and try again.")
                 val source = withContext(Dispatchers.IO) { ContentSource(context, video.uri) }
                 val current = Attempt(server.publish(source), File(workFolder, System.nanoTime().toString()))
@@ -293,47 +278,22 @@ class Player(private val context: Context) {
 
     private fun load(current: Attempt, video: Video, tracks: Tracks, host: String, fromMs: Long) {
         if (current !== attempt) return
-        val client = client ?: throw MediaException("The connection to the TV was lost.")
+        val tv = tv ?: throw MediaException("The connection to the TV was lost.")
         val plan = current.plan!!
         val url = if (plan.mode == Mode.DIRECT) current.entry.directUrl(host) else current.entry.playlistUrl(host)
         current.url = url
 
-        val media = CastMedia.Builder(url)
-            .setContentUrl(url)
-            .setStreamType(CastMedia.STREAM_TYPE_BUFFERED)
-            .setContentType(plan.contentType)
-            .setStreamDuration(plan.info.durationMs)
-            .setMetadata(MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply { putString(MediaMetadata.KEY_TITLE, video.title) })
-        val request = MediaLoadRequestData.Builder().setAutoplay(true).setCurrentTime(fromMs)
-
-        val language = when (val subtitles = tracks.subtitles) {
-            is Subtitles.Embedded -> subtitles.track.language.takeIf { subtitles.track.isText }?.ifEmpty { "en" }
-            is Subtitles.External -> "en"
-            Subtitles.Off -> null
-        }
-        if (language != null) {
-            val track = MediaTrack.Builder(SUBTITLE_TRACK, MediaTrack.TYPE_TEXT)
-                .setSubtype(MediaTrack.SUBTYPE_SUBTITLES)
-                .setContentId(current.entry.subtitlesUrl(host))
-                .setContentType("text/vtt")
-                .setLanguage(language)
-                .setName("Subtitles")
-                .build()
-            media.setMediaTracks(listOf(track)).setTextTrackStyle(
-                TextTrackStyle().apply {
-                    foregroundColor = Color.WHITE
-                    backgroundColor = Color.TRANSPARENT
-                    edgeType = TextTrackStyle.EDGE_TYPE_OUTLINE
-                    edgeColor = Color.BLACK
-                },
-            )
-            request.setActiveTrackIds(longArrayOf(SUBTITLE_TRACK))
-        }
-
+        val subtitles = tracks.subtitles
+        val asText = subtitles is Subtitles.External || subtitles is Subtitles.Embedded && subtitles.track.isText
         updateNow { it.copy(phase = Phase.BUFFERING, message = "") }
-        client.load(request.setMediaInfo(media.build()).build()).setResultCallback { result ->
-            if (!result.status.isSuccess) rejected(current, "load ${result.status.statusCode}")
-        }
+        tv.load(
+            TvMedia(
+                url = url, contentType = plan.contentType, title = video.title,
+                durationMs = plan.info.durationMs, startMs = fromMs,
+                subtitlesUrl = if (asText) current.entry.subtitlesUrl(host) else null,
+                subtitlesLanguage = (subtitles as? Subtitles.Embedded)?.track?.language?.ifEmpty { null } ?: "en",
+            ),
+        ) { accepted, detail -> if (!accepted) rejected(current, detail) }
     }
 
     /** The TV couldn't play it, so move on to the next way of sending it. */
@@ -370,7 +330,12 @@ class Player(private val context: Context) {
         mutableState.update { state -> state.copy(now = state.now?.let(change)) }
 
     private fun explain(error: Throwable) =
-        if (error is MediaException) error.message!! else "Something went wrong with this video."
+        if (error is MediaException) {
+            error.message!!
+        } else {
+            // Not expected, so include what's needed to track it down.
+            "Something went wrong in Relay. Please report this: ${error.javaClass.simpleName}, ${error.message}"
+        }
 
     /** Subtitle files are often in an old Windows encoding, so fall back to that when they aren't UTF-8. */
     private fun convertSubtitles(uri: Uri, folder: File): File {
@@ -402,114 +367,57 @@ class Player(private val context: Context) {
 
     private fun key(video: Video) = "${video.fileName}/${video.size}"
 
-    // ---- The connection to the TV ----
+    // ---- What the TV tells us ----
 
-    private fun connectToCast() {
-        CastContext.getSharedInstance(context, Executors.newSingleThreadExecutor())
-            .addOnSuccessListener { castContext ->
-                val manager = castContext.sessionManager
-                manager.addSessionManagerListener(sessionListener, CastSession::class.java)
-                manager.currentCastSession?.takeIf { it.isConnected }?.let(::connected)
-            }
-            .addOnFailureListener {
-                Log.e(TAG, "cast unavailable", it)
-                mutableState.update { state -> state.copy(castProblem = "Casting needs Google Play services, which isn't working on this phone.") }
-            }
-    }
+    fun castUnavailable(problem: String) = mutableState.update { it.copy(castProblem = problem) }
 
-    private fun connected(session: CastSession) {
-        disconnected()
-        cast = session
-        client = session.remoteMediaClient?.also {
-            it.registerCallback(mediaCallback)
-            it.addProgressListener(progressListener, 500)
-        }
-        session.addCastListener(volumeListener)
-        mutableState.update {
-            it.copy(device = session.castDevice?.friendlyName ?: "TV", volume = runCatching { session.volume.toFloat() }.getOrDefault(0f))
-        }
+    fun connected(tv: Tv) {
+        this.tv = tv
+        mutableState.update { it.copy(device = tv.name) }
         whenConnected?.invoke()
         whenConnected = null
     }
 
-    private fun disconnected() {
-        client?.unregisterCallback(mediaCallback)
-        client?.removeProgressListener(progressListener)
-        cast?.removeCastListener(volumeListener)
-        client = null
-        cast = null
+    fun disconnected() {
+        whenConnected = null
+        savePosition()
+        clearPlayback()
+        tv = null
         mutableState.update { it.copy(device = null) }
     }
 
-    private fun lost() {
-        savePosition()
-        clearPlayback()
-        disconnected()
-    }
+    fun volumeChanged(volume: Float) = mutableState.update { it.copy(volume = volume) }
 
-    private fun deviceProfile() = DeviceProfile.forModel(cast?.castDevice?.modelName)
-
-    private val progressListener = RemoteMediaClient.ProgressListener { position, _ ->
-        if (attempt?.url == null || client?.mediaInfo?.contentId != attempt?.url) return@ProgressListener
+    fun progress(url: String?, positionMs: Long) {
+        if (url == null || url != attempt?.url) return
         val before = state.value.now?.positionMs ?: 0
-        updateNow { if (it.phase == Phase.PLAYING || it.phase == Phase.PAUSED) it.copy(positionMs = position) else it }
+        updateNow { if (it.phase == Phase.PLAYING || it.phase == Phase.PAUSED) it.copy(positionMs = positionMs) else it }
         // Save every 10 seconds in case the app is killed.
-        if (before / 10_000 != position / 10_000) savePosition()
+        if (before / 10_000 != positionMs / 10_000) savePosition()
     }
 
-    private val mediaCallback = object : RemoteMediaClient.Callback() {
-        override fun onStatusUpdated() {
-            val current = attempt ?: return
-            val url = current.url ?: return
-            val client = client ?: return
-            val playing = client.mediaInfo?.contentId
-            if (playing != null && playing != url) return
-            when (client.playerState) {
-                MediaStatus.PLAYER_STATE_PLAYING -> updateNow { it.copy(phase = Phase.PLAYING) }
-                MediaStatus.PLAYER_STATE_PAUSED -> updateNow { it.copy(phase = Phase.PAUSED) }
-                MediaStatus.PLAYER_STATE_BUFFERING, MediaStatus.PLAYER_STATE_LOADING ->
-                    updateNow { it.copy(phase = Phase.BUFFERING) }
-                MediaStatus.PLAYER_STATE_IDLE -> when (client.idleReason) {
-                    MediaStatus.IDLE_REASON_ERROR -> rejected(current, "idle error")
-                    MediaStatus.IDLE_REASON_FINISHED -> {
-                        state.value.now?.let { positions.edit().remove(key(it.video)).apply() }
-                        clearPlayback()
-                    }
-                    MediaStatus.IDLE_REASON_CANCELED -> if (state.value.now?.phase != Phase.BUFFERING) stop()
-                }
+    /** [url] is what the TV says this is about, which can be the video before. */
+    fun status(url: String?, status: TvStatus) {
+        val current = attempt ?: return
+        if (current.url == null || url != null && url != current.url) return
+        when (status) {
+            TvStatus.BUFFERING -> updateNow { it.copy(phase = Phase.BUFFERING) }
+            TvStatus.PLAYING -> updateNow { it.copy(phase = Phase.PLAYING) }
+            TvStatus.PAUSED -> updateNow { it.copy(phase = Phase.PAUSED) }
+            TvStatus.FAILED -> rejected(current, "playback error")
+            TvStatus.FINISHED -> {
+                state.value.now?.let { positions.edit().remove(key(it.video)).apply() }
+                clearPlayback()
             }
-        }
-
-        override fun onMediaError(error: MediaError) {
-            Log.w(TAG, "TV reported ${error.type} ${error.reason} ${error.detailedErrorCode}")
+            // Someone stopped it with another remote.
+            TvStatus.CANCELLED -> if (state.value.now?.phase != Phase.BUFFERING) stop()
         }
     }
 
-    private val volumeListener = object : Cast.Listener() {
-        override fun onVolumeChanged() {
-            val volume = runCatching { cast?.volume?.toFloat() }.getOrNull() ?: return
-            mutableState.update { it.copy(volume = volume) }
-        }
-    }
-
-    private val sessionListener = object : SessionManagerListener<CastSession> {
-        override fun onSessionStarted(session: CastSession, sessionId: String) = connected(session)
-        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = connected(session)
-        override fun onSessionEnded(session: CastSession, error: Int) = lost()
-        override fun onSessionStartFailed(session: CastSession, error: Int) {
-            whenConnected = null
-            lost()
-        }
-        override fun onSessionResumeFailed(session: CastSession, error: Int) = lost()
-        override fun onSessionStarting(session: CastSession) = Unit
-        override fun onSessionEnding(session: CastSession) = savePosition()
-        override fun onSessionResuming(session: CastSession, sessionId: String) = Unit
-        override fun onSessionSuspended(session: CastSession, reason: Int) = Unit
-    }
+    private fun deviceProfile() = DeviceProfile.forModel(tv?.model)
 
     private companion object {
         const val TAG = "Relay"
-        const val SUBTITLE_TRACK = 1L
         val cleanup = Executors.newSingleThreadExecutor()
     }
 }

@@ -49,6 +49,9 @@ data class MediaInfo(
     val isMp4 get() = "mp4" in format.split(',')
     val isMatroska get() = "matroska" in format.split(',')
 
+    /** FFmpeg opens pictures as one-frame videos, through formats like "jpeg_pipe". */
+    val isPicture get() = format.endsWith("_pipe") || format == "image2"
+
     val defaultAudio get() = audio.firstOrNull { it.isDefault } ?: audio.firstOrNull()
 
     companion object {

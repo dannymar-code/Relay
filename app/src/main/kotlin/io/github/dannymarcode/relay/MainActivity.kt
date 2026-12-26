@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -34,8 +35,18 @@ class MainActivity : AppCompatActivity() {
     private var castButton: MediaRouteButton? = null
     private var onSubtitlesPicked: ((Subtitles.External) -> Unit)? = null
 
-    private val askPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    private var afterNotificationQuestion: (() -> Unit)? = null
+
+    private val askForVideos = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         refreshLibrary()
+        // Android stops showing the question after two refusals, so go to the settings page instead.
+        if (!allowed && !hasVideoPermission() && !shouldShowRequestPermissionRationale(videoPermission)) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+    }
+    private val askForNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        afterNotificationQuestion?.invoke()
+        afterNotificationQuestion = null
     }
     private val pickVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(::openVideo)
@@ -50,13 +61,13 @@ class MainActivity : AppCompatActivity() {
         val player = player
 
         val actions = RelayActions(
-            allowVideos = { askPermission.launch(permissions()) },
+            allowVideos = { askForVideos.launch(videoPermission) },
             // MKV files are labelled in many ways, so don't filter by type.
             browse = { pickVideo.launch(arrayOf("*/*")) },
             select = player::select,
             dismissSelection = player::dismissSelection,
             changeSelection = player::changeSelection,
-            play = player::playSelection,
+            play = { fromStart -> askAboutNotificationsOnce { player.playSelection(fromStart) } },
             pickSubtitles = { picked ->
                 onSubtitlesPicked = picked
                 pickSubtitles.launch(arrayOf("*/*"))
@@ -88,10 +99,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { player.chooseDevice.collect { castButton?.performClick() } }
         }
-        if (savedInstanceState == null) {
-            if (!hasVideoPermission()) askPermission.launch(permissions())
-            handle(intent)
-        }
+        if (savedInstanceState == null) handle(intent)
     }
 
     override fun onStart() {
@@ -122,16 +130,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun permissions(): Array<String> = when {
-        Build.VERSION.SDK_INT >= 34 -> arrayOf(
-            Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-            Manifest.permission.POST_NOTIFICATIONS,
-        )
-        Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.POST_NOTIFICATIONS)
-        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
+    private val videoPermission =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
 
-    private fun hasVideoPermission() = permissions().filter { it != Manifest.permission.POST_NOTIFICATIONS }.any {
-        ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    private fun hasVideoPermission() = isGranted(videoPermission)
+
+    private fun isGranted(permission: String) =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    /** The controls in the notification are handy but optional, so ask at the first cast and never again. */
+    private fun askAboutNotificationsOnce(then: () -> Unit) {
+        val asked = getPreferences(MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT < 33 || isGranted(Manifest.permission.POST_NOTIFICATIONS) || asked.getBoolean("notifications", false)) {
+            return then()
+        }
+        asked.edit().putBoolean("notifications", true).apply()
+        afterNotificationQuestion = then
+        askForNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }

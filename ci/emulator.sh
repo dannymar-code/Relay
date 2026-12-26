@@ -1,20 +1,13 @@
 #!/usr/bin/env bash
-# Runs the on-device tests, then opens the app and photographs it.
+# Tries the app as a new user would, then runs the on-device tests.
 set -uo pipefail
 OUT=build/emulator
 APP=io.github.dannymarcode.relay
 FILES=/sdcard/Android/data/$APP/files
 mkdir -p "$OUT"
 
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb logcat -c
-adb shell am instrument -w "$APP.test/androidx.test.runner.AndroidJUnitRunner" | tee "$OUT/tests.txt"
-adb pull "$FILES" "$OUT/files"
+ci/permissions.sh || exit 1
 
-for permission in READ_MEDIA_VIDEO READ_MEDIA_VISUAL_USER_SELECTED POST_NOTIFICATIONS; do
-    adb shell pm grant "$APP" "android.permission.$permission"
-done
 adb shell mkdir -p /sdcard/Movies
 adb push app/src/androidTest/assets/h264_ac3.mkv "/sdcard/Movies/Harbour.Lights.2024.1080p.mkv"
 adb push app/src/androidTest/assets/hevc_dts.mkv "/sdcard/Movies/Night Train S01E02.mkv"
@@ -50,10 +43,17 @@ read -r x y < <(grep -oE 'text="Choose a TV and play"[^>]*bounds="[^"]+"' "$OUT/
 sleep 4
 look devices
 
+adb shell pidof "$APP" > /dev/null || { echo "The app is no longer running"; problems=$((problems + 1)); }
+
+echo "--- on-device tests"
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w -r "$APP.test/androidx.test.runner.AndroidJUnitRunner" > "$OUT/tests.txt"
+grep -vE '^$|STATUS(: (class|current|id|numtests|stream)|_CODE)' "$OUT/tests.txt"
+adb pull "$FILES" "$OUT/files"
+
 adb logcat -d > "$OUT/logcat.txt"
 echo "--- app messages"
-grep -E 'AndroidRuntime|FATAL|E Relay|W Relay' "$OUT/logcat.txt" | head -40
-adb shell pidof "$APP" > /dev/null || { echo "The app is no longer running"; problems=$((problems + 1)); }
+grep -E 'FATAL|AndroidRuntime: (FATAL|java|Caused|	at io.github)| [EWI] Relay' "$OUT/logcat.txt" | head -60
 
 echo "--- segments made on the device"
 for file in "$OUT"/files/*.ts; do

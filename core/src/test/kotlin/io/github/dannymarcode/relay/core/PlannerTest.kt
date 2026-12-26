@@ -69,6 +69,11 @@ class PlannerTest {
         assertNull(Planner.copySegments(listOf(0.0, 50.0), 61.5))
     }
 
+    @Test fun picturesAreRefusedClearly() {
+        val error = runCatching { mode(info("jpeg_pipe", codec = "mjpeg")) }.exceptionOrNull()
+        assertTrue(error is MediaException && "picture" in error.message!!)
+    }
+
     @Test fun ranges() {
         assertEquals(0L..99L, MediaServer.parseRange("bytes=0-", 100))
         assertEquals(10L..19L, MediaServer.parseRange("bytes=10-19", 100))

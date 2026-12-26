@@ -76,6 +76,7 @@ object Planner {
         burnIn: SubtitleTrack? = null,
         atLeast: Mode = Mode.DIRECT,
     ): Plan {
+        if (info.isPicture) throw MediaException("That's a picture. Relay only casts videos.")
         val video = info.video ?: throw MediaException("There's no video in this file.")
         if (info.duration <= 0) throw MediaException("This file couldn't be read. It may be damaged or incomplete.")
 
