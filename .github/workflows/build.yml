@@ -53,6 +53,13 @@ jobs:
           path: app/src/main/jniLibs
           merge-multiple: true
       - run: gradle --no-daemon :app:assembleRelease
+      - name: Check the APK
+        run: |
+          cd app/build/outputs/apk/release
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/35.* | tail -1)
+          "$tools/apksigner" verify --print-certs app-release.apk
+          "$tools/aapt2" dump badging app-release.apk | grep -E '^package|Sdk|native-code|uses-permission'
+          unzip -l app-release.apk | grep lib/
       - uses: actions/upload-artifact@v4
         with:
           name: relay-apk
