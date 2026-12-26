@@ -1,0 +1,103 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NDK: 27.2.12479018
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/jniLibs
+          key: native-${{ matrix.abi }}-${{ env.NDK }}-${{ hashFiles('native/**') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq meson ninja-build nasm pkg-config
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" > /dev/null
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK" native/build.sh ${{ matrix.abi }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.abi }}
+          path: app/src/main/jniLibs
+          retention-days: 3
+
+  apk:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: app/src/main/jniLibs
+          merge-multiple: true
+      - run: gradle --no-daemon :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relay-apk
+          path: app/build/outputs/apk/release/app-release.apk
+
+  test:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-x86_64
+          path: app/src/main/jniLibs
+      - name: Engine tests on the build machine
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libavformat-dev libavcodec-dev libavutil-dev
+          cc -O2 native/relayprobe.c -o /tmp/relayprobe $(pkg-config --cflags --libs libavformat libavcodec libavutil)
+          RELAY_FFMPEG=/usr/bin/ffmpeg RELAY_PROBE=/tmp/relayprobe gradle --no-daemon :core:test
+      - name: Allow the emulator to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: |
+          ci/samples.sh
+          RELAY_ABIS=x86_64 gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: ci/emulator.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator
+          path: build/emulator

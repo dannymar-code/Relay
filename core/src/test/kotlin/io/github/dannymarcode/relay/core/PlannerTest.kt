@@ -1,0 +1,78 @@
+package io.github.dannymarcode.relay.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PlannerTest {
+    private val old = DeviceProfile.forModel("Chromecast")
+    private val googleTv = DeviceProfile.forModel("Chromecast with Google TV")
+
+    private fun info(
+        format: String = "matroska,webm", codec: String = "h264", profile: Int = 100, pixels: String = "yuv420p",
+        width: Int = 1920, height: Int = 1080, fps: Double = 23.976, interlaced: Boolean = false, rotation: Int = 0,
+        audio: List<Triple<String, Int, Int>> = listOf(Triple("aac", 1, 2)),
+        keyframes: List<Double> = (0..59).map { it * 2.0 },
+    ) = MediaInfo(
+        format, 120.0,
+        VideoTrack(0, codec, profile, 40, width, height, pixels, fps, interlaced, false, rotation),
+        audio.mapIndexed { i, a -> AudioTrack(i + 1, a.first, a.second, a.third, 48000, i == 0, "eng", "") },
+        emptyList(), keyframes,
+    )
+
+    private val mp4 = "mov,mp4,m4a,3gp,3g2,mj2"
+
+    private fun mode(info: MediaInfo, name: String = "a.mkv", device: DeviceProfile = old) =
+        Planner.plan(info, name, device).mode
+
+    @Test fun plainMp4PlaysAsIs() = assertEquals(Mode.DIRECT, mode(info(mp4), "a.mp4"))
+
+    @Test fun mkvIsRepackaged() = assertEquals(Mode.REPACKAGE, mode(info()))
+
+    @Test fun mp4WithSurroundIsRepackaged() =
+        assertEquals(Mode.REPACKAGE, mode(info(mp4, audio = listOf(Triple("ac3", -99, 6))), "a.mp4"))
+
+    @Test fun formatsOldChromecastsLackAreConverted() {
+        assertEquals(Mode.CONVERT, mode(info(codec = "hevc", profile = 1)))
+        assertEquals(Mode.CONVERT, mode(info(profile = 110, pixels = "yuv420p10le")))
+        assertEquals(Mode.CONVERT, mode(info(interlaced = true)))
+        assertEquals(Mode.CONVERT, mode(info(rotation = 90)))
+        assertEquals(Mode.CONVERT, mode(info("avi")))
+    }
+
+    @Test fun fullHd60DependsOnTheDevice() {
+        assertEquals(Mode.CONVERT, mode(info(fps = 60.0), device = old))
+        assertEquals(Mode.REPACKAGE, mode(info(fps = 60.0), device = googleTv))
+        assertEquals(Mode.REPACKAGE, mode(info(width = 1280, height = 720, fps = 60.0), device = old))
+    }
+
+    @Test fun secondAudioTrackCannotPlayDirectly() {
+        val file = info(mp4, audio = listOf(Triple("aac", 1, 2), Triple("aac", 1, 2)))
+        assertEquals(Mode.DIRECT, Planner.plan(file, "a.mp4", old, file.audio[0]).mode)
+        assertEquals(Mode.REPACKAGE, Planner.plan(file, "a.mp4", old, file.audio[1]).mode)
+    }
+
+    @Test fun missingIndexIsScannedOnlyWhenItHelps() {
+        assertTrue(Planner.needsScan(info(keyframes = emptyList()), old))
+        assertTrue(!Planner.needsScan(info(codec = "hevc", keyframes = emptyList()), old))
+        assertTrue(!Planner.needsScan(info(), old))
+        assertEquals(Mode.CONVERT, mode(info(keyframes = emptyList())))
+    }
+
+    @Test fun segmentsCoverTheWholeVideo() {
+        for (segments in listOf(Planner.evenSegments(61.5), Planner.copySegments(listOf(0.0, 3.0, 9.0, 20.0, 38.0, 55.0, 61.2), 61.5)!!)) {
+            assertEquals(61.5, segments.sumOf { it.duration }, 1e-6)
+            segments.zipWithNext { a, b -> assertEquals(a.start + a.duration, b.start, 1e-6) }
+            assertTrue(segments.all { it.duration >= 1.0 })
+        }
+        assertNull(Planner.copySegments(listOf(0.0, 50.0), 61.5))
+    }
+
+    @Test fun ranges() {
+        assertEquals(0L..99L, MediaServer.parseRange("bytes=0-", 100))
+        assertEquals(10L..19L, MediaServer.parseRange("bytes=10-19", 100))
+        assertEquals(90L..99L, MediaServer.parseRange("bytes=-10", 100))
+        assertNull(MediaServer.parseRange("bytes=100-", 100))
+    }
+}
