@@ -44,7 +44,11 @@ class PlaybackService : Service() {
             .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "relay:casting")
     }
 
+    /** Identifies the newest request to run. */
+    private var newest = 0
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        newest = startId
         val now = player.state.value.now
         ServiceCompat.startForeground(
             this, NOTIFICATION, notification(now, player.state.value.device),
@@ -65,13 +69,17 @@ class PlaybackService : Service() {
                     .distinctUntilChanged()
                     .collect { (playing, device) ->
                         if (playing == null) {
-                            stopSelf()
+                            // Naming the request leaves a newer one alone. Android ends the whole app if a
+                            // service that was asked to start is stopped before it could.
+                            stopSelf(newest)
                         } else {
                             getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(playing, device))
                         }
                     }
             }
         }
+        // Started and stopped again before this was delivered.
+        if (player.state.value.now == null) stopSelf(startId)
         return START_NOT_STICKY
     }
 

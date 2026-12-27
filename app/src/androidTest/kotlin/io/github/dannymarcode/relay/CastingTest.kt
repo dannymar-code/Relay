@@ -2,6 +2,7 @@ package io.github.dannymarcode.relay
 
 import android.net.Uri
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -373,6 +374,29 @@ class CastingTest {
         assertEquals(Phase.FAILED, player.state.value.now?.phase)
         onMain { player.connected(tv) }
         waitFor("it to play again") { tv.loads == 2 && it.now?.phase == Phase.PLAYING }
+    }
+
+    private fun converters(): Int {
+        val output = instrumentation.uiAutomation.executeShellCommand("ps -A -o ARGS")
+        return ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().readLines().count { "libffmpeg.so" in it }
+    }
+
+    /** Leftover converters once used so much memory that Android closed the app. */
+    @Test fun onlyOneConverterRunsAtATime() {
+        play("long_hevc.mkv")
+        var most = 0
+        for (height in listOf(720, 480, 720, 480, 720, 480)) {
+            onMain { player.changeSettings(StreamSettings(maxHeight = height)) }
+            repeat(4) {
+                Thread.sleep(150)
+                most = maxOf(most, converters())
+            }
+        }
+        assertTrue("$most converters at once", most <= 1)
+        val begun = System.currentTimeMillis()
+        onMain { player.stop() }
+        while (converters() > 0) Thread.sleep(50)
+        assertTrue("took ${System.currentTimeMillis() - begun} ms to stop", System.currentTimeMillis() - begun < 1500)
     }
 
     /** Android ends the app if a background task it promised is stopped before it has properly begun. */

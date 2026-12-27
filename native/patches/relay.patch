@@ -1,8 +1,20 @@
 diff --git a/fftools/ffmpeg.c b/fftools/ffmpeg.c
-index 99668ad..924ce89 100644
+index 99668ad..4a5fc25 100644
 --- a/fftools/ffmpeg.c
 +++ b/fftools/ffmpeg.c
-@@ -944,6 +944,33 @@ static int64_t getmaxrss(void)
+@@ -234,7 +234,11 @@ void term_init(void)
+ #endif
+ 
+     SIGNAL(SIGINT , sigterm_handler); /* Interrupt (ANSI).    */
++#ifndef __ANDROID__
++    /* Relay: Android can only ask a program to stop, never force it. Take that as final, rather
++     * than finishing off work nobody wants while the next conversion is already starting. */
+     SIGNAL(SIGTERM, sigterm_handler); /* Termination (ANSI).  */
++#endif
+ #ifdef SIGXCPU
+     SIGNAL(SIGXCPU, sigterm_handler);
+ #endif
+@@ -944,6 +948,33 @@ static int64_t getmaxrss(void)
  #endif
  }
  
@@ -36,7 +48,7 @@ index 99668ad..924ce89 100644
  int main(int argc, char **argv)
  {
      Scheduler *sch = NULL;
-@@ -953,6 +980,10 @@ int main(int argc, char **argv)
+@@ -953,6 +984,10 @@ int main(int argc, char **argv)
  
      init_dynload();
  

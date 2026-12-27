@@ -60,9 +60,15 @@ class Tools(private val ffmpeg: String, private val probe: String) {
             null
         }
 
+        /**
+         * Ends the program at once. On Android even destroyForcibly only asks (SIGTERM), so FFmpeg is
+         * patched to take that as final. Never waits for long, as others may be waiting for the caller.
+         */
         fun stop() {
-            process.destroyForcibly()
-            runCatching { process.waitFor() }
+            repeat(5) {
+                process.destroyForcibly()
+                if (runCatching { process.waitFor(400, TimeUnit.MILLISECONDS) }.getOrDefault(true)) return
+            }
         }
     }
 

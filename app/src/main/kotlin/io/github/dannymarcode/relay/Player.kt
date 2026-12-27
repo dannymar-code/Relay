@@ -346,6 +346,8 @@ class Player(private val context: Context) {
 
         playJob = scope.launch {
             try {
+                // Two conversions at once could use more memory than the phone has to spare.
+                withContext(Dispatchers.IO) { cleanup.submit {}.get() }
                 val address = (tv ?: throw MediaException("Connect to a TV first.")).address
                 val host = withContext(Dispatchers.IO) { address?.let(MediaServer::addressFacing) }
                     ?: throw MediaException("Your phone isn't on Wi-Fi. Join the same network as your TV and try again.")
