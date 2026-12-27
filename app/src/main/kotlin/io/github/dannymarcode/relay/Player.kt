@@ -369,7 +369,7 @@ class Player(private val context: Context) {
             entry.serveDirect(plan.contentType)
         } else {
             say(if (plan.mode == Mode.CONVERT) "Converting the first few seconds" else "Getting the video ready")
-            val session = HlsSession(plan, tools, File(current.folder, "video"), log, entry::sourceUrl)
+            val session = HlsSession(plan, tools, File(current.folder, "video"), log, sourceUrl = entry::sourceUrl)
             current.use(session)
             session.onChipFailed = { reason -> scope.launch { if (current === attempt) backToAutomatic("video chip: $reason") } }
             session.prepare(plan.segmentAt(fromMs / 1000.0), entry.sourceUrl()) {
