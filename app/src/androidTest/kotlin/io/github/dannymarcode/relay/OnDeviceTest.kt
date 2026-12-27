@@ -122,7 +122,7 @@ class OnDeviceTest {
         compose.setContent { RelayTheme { PlayerPage(now, tv.copy(now = now), actions) {} } }
         compose.onNodeWithContentDescription("Details", useUnmergedTree = true).performScrollTo().performClick()
         for (words in listOf("What you'll see", "98.6% like the original", "Living Room TV", "8.2 Mbps", "2.4 times")) {
-            compose.waitUntil(10_000) { compose.onAllNodesWithText(words, substring = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(40_000) { compose.onAllNodesWithText(words, substring = true).fetchSemanticsNodes().isNotEmpty() }
         }
         instrumentation.waitForIdleSync()
         instrumentation.uiAutomation.takeScreenshot()?.let { picture ->

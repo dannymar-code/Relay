@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -159,6 +160,8 @@ class Player(private val context: Context) {
     }
 
     fun dismissSelection() {
+        // Backing out also calls off playing it once a TV is chosen.
+        whenConnected = null
         selectJob?.cancel()
         mutableState.update { it.copy(selection = null) }
     }
@@ -312,6 +315,8 @@ class Player(private val context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // Something newer has taken over. Its predecessor's problems are of no interest.
+                ensureActive()
                 if (!backToAutomatic("preparing failed: ${e.message}")) fail(e)
             }
         }
@@ -481,8 +486,9 @@ class Player(private val context: Context) {
     fun connected(tv: Tv) {
         this.tv = tv
         mutableState.update { it.copy(device = tv.name, deviceModel = tv.model) }
-        whenConnected?.invoke()
+        val waiting = whenConnected
         whenConnected = null
+        waiting?.invoke()
     }
 
     fun disconnected() {

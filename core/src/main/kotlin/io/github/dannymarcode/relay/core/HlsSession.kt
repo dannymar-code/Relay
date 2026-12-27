@@ -69,7 +69,8 @@ class HlsSession(
 
         /** Seconds of video per second of work lately, or null until there's enough to go on. */
         fun pace(segments: List<Segment>): Double? {
-            if (finished.size < 4) return null
+            // The first one also includes starting up, so only count from when it was done.
+            if (finished.size < 2) return null
             val span = (finished.last() - finished.first()) / 1e9
             val made = (writing - finished.size + 1 until writing).sumOf { segments[it].duration }
             val lately = made / span.coerceAtLeast(0.001)

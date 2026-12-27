@@ -313,6 +313,30 @@ class CastingTest {
         }
     }
 
+    @Test fun changingYourMindQuicklyIsHarmless() {
+        play("long_hevc.mkv")
+        // Each of these interrupts the one before while it is still being prepared.
+        for (height in listOf(720, 480, 720, 480)) {
+            onMain { player.changeSettings(StreamSettings(maxHeight = height)) }
+            Thread.sleep(400)
+        }
+        waitFor("the last one") { it.now?.phase == Phase.PLAYING && it.now!!.settings.maxHeight == 480 }
+        Thread.sleep(1500)
+        assertEquals(Phase.PLAYING, player.state.value.now?.phase)
+    }
+
+    @Test fun backingOutOfChoosingATvForgetsTheVideo() {
+        onMain { player.disconnected() }
+        open("plain.mp4")
+        onMain {
+            player.playSelection(fromStart = true)
+            player.dismissSelection()
+            player.connected(tv)
+        }
+        Thread.sleep(500)
+        assertNull(player.state.value.now)
+    }
+
     @Test fun switchesVideos() {
         play("h264_ac3.mkv")
         val first = tv.media!!.url
