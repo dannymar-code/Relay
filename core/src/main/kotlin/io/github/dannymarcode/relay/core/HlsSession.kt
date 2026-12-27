@@ -48,7 +48,8 @@ class HlsSession(
         fun isReady(n: Int): Boolean {
             if (n < keptFrom) return false
             refresh()
-            return n < writing || n == writing && job.exitCode == 0 && file(n).exists()
+            // Android may clear temporary files when storage runs low, so make sure it's still there.
+            return (n < writing || n == writing && job.exitCode == 0) && file(n).exists()
         }
 
         /** Whether waiting on this run will give segment [n] sooner than starting over. */
@@ -73,7 +74,7 @@ class HlsSession(
     var lastError: String? = null
         private set
 
-    val playlist: String = Playlist.render(plan.segments)
+    val playlist: String = Playlist.render(plan.segments, plan.fragmented)
 
     /**
      * Gets the first segments ready before the TV is told to play. If the phone can't
@@ -88,7 +89,8 @@ class HlsSession(
         val elapsed = (System.nanoTime() - begun) / 1e9
         val speed = plan.segments[second].duration / elapsed
         log.add("converts at %.1fx".format(speed))
-        if (speed < COMFORTABLE_SPEED && quality == Quality.FULL_HD) {
+        // Someone who picked 1080p themselves gets 1080p.
+        if (speed < COMFORTABLE_SPEED && quality == Quality.FULL_HD && plan.settings.maxHeight != 1080) {
             quality = Quality.LIGHT
             onQualityLowered()
             lock.withLock {
@@ -160,6 +162,39 @@ class HlsSession(
             run.waiting--
         }
     }
+
+    /**
+     * Segment [n] as fragmented MP4, split into the header that every segment shares and the
+     * media itself. Null in the same cases as [segment].
+     */
+    fun fragment(n: Int, hasLeft: () -> Boolean = { false }): Fragment? {
+        // Taken while holding the lock, as the segment could be deleted at any time after.
+        val copy = File(directory, "fragment-$n-${System.nanoTime()}.ts")
+        val made = File(copy.path + ".mp4")
+        try {
+            lock.withLock {
+                val source = segment(n, hasLeft) ?: return null
+                source.copyTo(copy)
+            }
+            if (!tools.fragment(plan, copy, made)) {
+                log.add("couldn't wrap part $n")
+                return null
+            }
+            return Fragment.split(made.readBytes())
+        } finally {
+            copy.delete()
+            made.delete()
+        }
+    }
+
+    /** The header is the same wherever it comes from, so use whichever segment is on hand. */
+    fun header(): ByteArray? {
+        header?.let { return it }
+        val n = lock.withLock { runs.onEach { it.refresh() }.lastOrNull { it.writing > it.keptFrom }?.let { it.writing - 1 } } ?: 0
+        return fragment(n)?.header?.also { header = it }
+    }
+
+    @Volatile private var header: ByteArray? = null
 
     /** Called before each read of the source by run [id]. False means the run is over. */
     fun awaitDemand(id: Int): Boolean = lock.withLock {

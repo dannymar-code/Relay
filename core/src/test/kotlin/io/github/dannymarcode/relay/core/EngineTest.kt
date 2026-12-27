@@ -136,6 +136,95 @@ class EngineTest {
         }
     }
 
+    /** Films normally have B-frames and keyframes ten seconds apart, which is what makes jumps go astray. */
+    @Test fun jumpsLandExactlyInFilms() {
+        val film = arrayOf("-c:v", "libx264", "-preset", "veryfast", "-bf", "4", "-g", "250", "-c:a", "ac3", "-ac", "6")
+        val open = arrayOf("-c:v", "libx264", "-preset", "veryfast", "-x264-params", "open-gop=1:keyint=120", "-c:a", "aac")
+        for ((name, codecs) in listOf("film.mkv" to film, "film.mp4" to film, "film.ts" to film, "open.mkv" to open)) {
+            val file = sample(name, 45, "s=640x360:r=24000/1001", *codecs)
+            entry = server.publish(FileSource(file))
+            val tools = Tools(ffmpeg, probe)
+            var info = tools.probe(entry.sourceUrl())
+            if (Planner.needsScan(info, DeviceProfile())) info = tools.probe(entry.sourceUrl(), scan = true)
+            val made = Planner.plan(info, name, DeviceProfile(), atLeast = Mode.REPACKAGE)
+            assertEquals(Mode.REPACKAGE, made.mode)
+            for (n in made.segments.lastIndex downTo 1) {
+                // A new session each time, so that every one of these is a jump.
+                val active = HlsSession(made, tools, File(work, "jump$n"), sourceUrl = entry::sourceUrl)
+                session = active
+                entry.serveSession(active)
+                val times = times(active.segment(n)!!.readBytes())
+                val want = made.segments[n]
+                for (kind in listOf("video", "audio")) {
+                    val got = times.getValue(kind)
+                    assertTrue("$name $kind $n starts ${got.start}, wanted ${want.start}", abs(got.start - want.start) < 0.1)
+                    assertTrue("$name $kind $n ends ${got.end}", abs(got.end - want.start - want.duration) < 0.2)
+                }
+                active.close()
+            }
+        }
+    }
+
+    @Test fun keepsHevcUntouchedWhenAsked() {
+        val file = sample(
+            "keep.mkv", 45, "s=640x360:r=24000/1001", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+            "log-level=none:keyint=100", "-pix_fmt", "yuv420p10le", "-c:a", "eac3", "-ac", "6",
+        )
+        entry = server.publish(FileSource(file))
+        val tools = Tools(ffmpeg, probe)
+        val info = tools.probe(entry.sourceUrl())
+        val made = Planner.plan(info, file.name, DeviceProfile(), settings = StreamSettings(keepHevc = true))
+        assertEquals(Mode.REPACKAGE, made.mode)
+        val active = HlsSession(made, tools, File(work, "hls"), sourceUrl = entry::sourceUrl)
+        session = active
+        entry.serveSession(active)
+        active.prepare(0)
+
+        val url = { name: String -> entry.playlistUrl("127.0.0.1").replace("index.m3u8", name) }
+        val master = String(fetch(url("index.m3u8")).second)
+        assertTrue(master, "hvc1.2.4.L" in master && "video.m3u8" in master)
+        val playlist = String(fetch(url("video.m3u8")).second)
+        assertTrue("init.mp4" in playlist && "0.m4s" in playlist)
+        val header = fetch(url("init.mp4")).second
+        val described = File(work, "header.mp4").apply { writeBytes(header) }
+        val ffprobe = File(ffmpeg).resolveSibling("ffprobe").path
+        val streams = run(ffprobe, "-v", "error", "-show_entries", "stream=codec_name,codec_tag_string,profile,channels", "-of", "csv=p=0", described.path)
+        assertTrue(streams, "hevc,Main 10,hvc1" in streams && "mp4a,2" in streams)
+        // The two bytes that say "AAC-LC, 48 kHz, stereo". Players refuse the sound without them.
+        assertTrue("the header doesn't describe the sound", "0580808002\\w*?1190|05808080\\w{2}1190".toRegex().containsMatchIn(header.joinToString("") { "%02x".format(it) }))
+        val last = made.segments.lastIndex
+        for (n in (0..last) + 1 + last) {
+            val (status, body) = fetch(url("$n.m4s"))
+            assertEquals("segment $n: ${active.lastError}", 200, status)
+            val times = times(header + body)
+            for (kind in listOf("video", "audio")) {
+                // Sound is stored slightly ahead of H.265's reordered frames. Its timestamps are still right.
+                val off = times.getValue(kind).start - made.segments[n].start
+                assertTrue("$kind $n is off by $off", abs(off) < 0.2)
+            }
+        }
+        // Really untouched: every frame has to decode to exactly the same picture.
+        val whole = File(work, "whole.mp4").apply { writeBytes(header + (0..last).map { fetch(url("$it.m4s")).second }.reduce(ByteArray::plus)) }
+        val hash = { path: String -> run(ffmpeg, "-v", "error", "-i", path, "-map", "0:v", "-fps_mode", "passthrough", "-f", "md5", "-") }
+        assertEquals(hash(file.path), hash(whole.path))
+    }
+
+    @Test fun convertsToTheChosenSizeAndRate() {
+        val file = sample("c.mkv", 17, "s=1920x1080:r=60", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "ac3")
+        for ((settings, expected) in listOf(
+            StreamSettings(maxHeight = 480) to "852,480,30/1",
+            StreamSettings(maxHeight = 720, frameRate = FrameRate.HALF) to "1280,720,30/1",
+            StreamSettings(frameRate = FrameRate.FULL, maxHeight = 720) to "1280,720,60/1",
+        )) {
+            checkPlayback(file, Mode.CONVERT) { Planner.plan(it, file.name, DeviceProfile(), settings = settings) }
+            val segment = File(work, "shape.ts").apply { writeBytes(session!!.segment(1)!!.readBytes()) }
+            val ffprobe = File(ffmpeg).resolveSibling("ffprobe").path
+            val shape = run(ffprobe, "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height,r_frame_rate", "-of", "csv=p=0", segment.path)
+            assertTrue("$settings gave $shape", shape.trim().startsWith(expected))
+            session!!.close()
+        }
+    }
+
     @Test fun convertsHevc() {
         val file = sample(
             "h.mkv", 22, "s=640x360:r=24", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none",
@@ -182,6 +271,10 @@ class EngineTest {
 
         val alike = active.similarity(entry.sourceUrl())!!
         assertTrue("similarity $alike", alike > 0.9)
+
+        // Android can clear temporary files at any time.
+        File(work, "hls").walk().filter { it.name == "9.ts" }.toList().forEach { it.delete() }
+        assertEquals(200, fetch(url(9)).first)
 
         // Someone who hangs up shouldn't be waited for.
         assertEquals(null, active.segment(18) { true })

@@ -69,6 +69,28 @@ class PlannerTest {
         assertNull(Planner.copySegments(listOf(0.0, 50.0), 61.5))
     }
 
+    @Test fun keepingHevcOnlyAppliesWhereItCan() {
+        val keep = StreamSettings(keepHevc = true)
+        fun mode(info: MediaInfo, settings: StreamSettings = keep) = Planner.plan(info, "a.mkv", old, settings = settings).mode
+        assertEquals(Mode.REPACKAGE, mode(info(codec = "hevc", profile = 2, width = 3840, height = 2160)))
+        assertEquals(Mode.CONVERT, mode(info(codec = "hevc", profile = 4)))
+        assertEquals(Mode.CONVERT, mode(info(codec = "hevc", profile = 2, rotation = 90)))
+        assertEquals(Mode.CONVERT, mode(info(codec = "hevc", profile = 2), keep.copy(maxHeight = 720)))
+        assertEquals(Mode.CONVERT, mode(info(codec = "mpeg4", profile = 0)))
+        assertEquals(Mode.REPACKAGE, mode(info()))
+    }
+
+    @Test fun onlySensibleChoicesAreOffered() {
+        val film = info(codec = "hevc", width = 2378, height = 1080).video!!
+        assertEquals(listOf(1080, 720, 480), StreamSettings.heights(film, old))
+        assertEquals(listOf(720, 480), StreamSettings.heights(film.copy(width = 1280, height = 536), old))
+        assertEquals(listOf(720, 480), StreamSettings.heights(film, DeviceProfile.forModel("Google Nest Hub")))
+        assertEquals(listOf(FrameRate.FULL to Rate(24000, 1001)), StreamSettings.frameRates(film))
+        assertEquals(
+            listOf(FrameRate.FULL to Rate(50, 1), FrameRate.HALF to Rate(25, 1)), StreamSettings.frameRates(film.copy(fps = 50.0)),
+        )
+    }
+
     @Test fun picturesAreRefusedClearly() {
         val error = runCatching { mode(info("jpeg_pipe", codec = "mjpeg")) }.exceptionOrNull()
         assertTrue(error is MediaException && "picture" in error.message!!)

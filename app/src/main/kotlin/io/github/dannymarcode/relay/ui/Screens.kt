@@ -87,6 +87,7 @@ import io.github.dannymarcode.relay.Video
 import io.github.dannymarcode.relay.core.MediaInfo
 import io.github.dannymarcode.relay.core.Mode
 import io.github.dannymarcode.relay.core.Plan
+import io.github.dannymarcode.relay.core.StreamSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -96,6 +97,8 @@ class RelayActions(
     val select: (Video) -> Unit = {},
     val dismissSelection: () -> Unit = {},
     val changeSelection: (Tracks) -> Unit = {},
+    val changeSelectionSettings: (StreamSettings) -> Unit = {},
+    val changeSettings: (StreamSettings) -> Unit = {},
     val play: (fromStart: Boolean) -> Unit = {},
     val pickSubtitles: ((Subtitles.External) -> Unit) -> Unit = {},
     val changeTracks: (Tracks) -> Unit = {},
@@ -444,21 +447,31 @@ fun PlayerPage(now: NowPlaying, state: PlayerState, actions: RelayActions, onClo
     }
 }
 
-/** One line on how the video gets to the TV, which opens the full story when tapped. */
+/** One line on how the video gets to the TV, which opens the full story when tapped, and a way to change it. */
 @Composable
 private fun HowItPlays(plan: Plan, video: Video, state: PlayerState, now: NowPlaying?, actions: RelayActions) {
     var open by rememberSaveable { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-            .clickable(onClickLabel = "Show details") { open = true }.heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            explain(plan.mode), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Icon(painterResource(R.drawable.ic_info), "Details", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                .clickable(onClickLabel = "Show details") { open = true }.heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(explain(plan.mode), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = quiet)
+            Icon(painterResource(R.drawable.ic_info), "Details", Modifier.size(20.dp), tint = quiet)
+        }
+        IconButton({ settingsOpen = true }) {
+            Icon(
+                painterResource(R.drawable.ic_tune), "Stream settings", Modifier.size(20.dp),
+                tint = if (plan.settings.isAutomatic) quiet else MaterialTheme.colorScheme.primary,
+            )
+        }
     }
+    if (settingsOpen) StreamSettingsDialog(
+        plan, onApply = if (now == null) actions.changeSelectionSettings else actions.changeSettings, playing = now != null,
+    ) { settingsOpen = false }
     if (open) DetailsDialog(plan, video, state, now, actions) { open = false }
 }
 

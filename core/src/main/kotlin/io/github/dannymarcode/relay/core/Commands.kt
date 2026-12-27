@@ -19,12 +19,16 @@ object Commands {
         val origin = plan.segments[first].start
         val video = plan.info.video!!
         val copy = plan.mode == Mode.REPACKAGE
-        val halfFrame = 0.5 / Output.of(video, plan.device, quality).rate.fps
+        val output = plan.output(quality)
+        val halfFrame = 0.5 / output.rate.fps
+        // MKV jumps aim 0.13 s early for video with B-frames, so allow for that or they land one keyframe short.
+        val mkvJump = copy && first > 0 && plan.info.isMatroska
 
         add("-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-copyts", "-start_at_zero")
+        if (mkvJump) add("-noaccurate_seek")
         // Copying: land just past the keyframe so rounding can't select the one before.
         // Converting: land just before the frame so rounding can't drop it.
-        if (first > 0) add("-ss", seconds(if (copy) origin + 0.02 else origin - halfFrame))
+        if (first > 0) add("-ss", seconds(if (mkvJump) origin + 0.15 else if (copy) origin + 0.02 else origin - halfFrame))
         add("-i", input)
 
         val burnIn = plan.burnIn
@@ -46,7 +50,7 @@ object Commands {
             add(
                 "-c:v", "libx264", "-preset", quality.preset, "-crf", "20",
                 "-maxrate", "${quality.maxRate}k", "-bufsize", "${quality.maxRate * 3 / 2}k",
-                "-profile:v", "high", "-level", "4.1", "-sc_threshold", "0", "-g", "600",
+                "-profile:v", "high", "-level", if (plan.settings.isAutomatic || output.rate.fps <= 30.5) "4.1" else "4.2", "-sc_threshold", "0", "-g", "600",
                 // Without B-frames, picture and sound start together in every segment. Otherwise players
                 // need the segment before the one they want, which doubles the wait after a jump.
                 "-bf", "0",
@@ -54,7 +58,9 @@ object Commands {
             if (laterStarts.isNotEmpty()) add("-force_key_frames", laterStarts.joinToString(",") { seconds(it - halfFrame) })
         }
         if (plan.audio != null) {
-            add("-af", "aresample=async=1000", "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k")
+            // An inaccurate jump leaves some earlier sound to trim.
+            val trim = if (mkvJump) "atrim=start=${seconds(origin)}," else ""
+            add("-af", "${trim}aresample=async=1000", "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k")
         }
 
         add("-max_muxing_queue_size", "4096", "-f", "segment", "-segment_format", "mpegts")
@@ -69,6 +75,15 @@ object Commands {
         add("-segment_start_number", first.toString(), "$outputDir/%d.ts")
     }
 
+    /** Turns one MPEG-TS segment into fragmented MP4 without touching picture, sound or timing. */
+    fun fragment(plan: Plan, segment: String, output: String): List<String> = buildList {
+        add("-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-copyts", "-i", segment, "-map", "0:v:0")
+        if (plan.audio != null) add("-map", "0:a:0", "-bsf:a", "aac_adtstoasc")
+        add("-c", "copy", "-tag:v", "hvc1", "-avoid_negative_ts", "disabled", "-f", "mp4", "-use_editlist", "0")
+        // The header has to wait (delay_moov) for the first sound, or it lacks what players need to decode it.
+        add("-movflags", "+frag_custom+delay_moov+default_base_moof+frag_discont+skip_trailer", output)
+    }
+
     fun textSubtitles(input: String, streamIndex: Int, output: String): List<String> = listOf(
         "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", input,
         "-map", "0:$streamIndex", "-c:s", "webvtt", "-f", "webvtt", output,
@@ -76,7 +91,7 @@ object Commands {
 
     private fun videoFilter(plan: Plan, quality: Quality): String {
         val video = plan.info.video!!
-        val output = Output.of(video, plan.device, quality)
+        val output = plan.output(quality)
         return listOfNotNull(
             "yadif".takeIf { video.interlaced },
             "fps=${output.rate}",
@@ -92,7 +107,7 @@ object Commands {
      */
     fun similarity(plan: Plan, input: String, index: Int, segment: String, quality: Quality): List<String> {
         val video = plan.info.video!!
-        val rate = Output.of(video, plan.device, quality).rate
+        val rate = plan.output(quality).rate
         val size = Output.unscaled(video, rate)
         val same = "scale=${size.width}:${size.height},setsar=1,format=yuv420p,setpts=PTS-STARTPTS"
         val start = plan.segments[index].start

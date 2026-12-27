@@ -7,6 +7,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.dannymarcode.relay.core.Mode
+import io.github.dannymarcode.relay.core.Quality
+import io.github.dannymarcode.relay.core.StreamSettings
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -46,6 +48,9 @@ class CastingTest {
         var loads = 0
         var seeks = 0
         var hangsOnSeek = false
+
+        /** Accepts the next video but then never gets past loading. */
+        var hangsOnLoad = false
         @Volatile var problem: String? = null
         @Volatile var subtitles: String? = null
 
@@ -55,6 +60,11 @@ class CastingTest {
             onlyMainThread()
             this.media = media
             loads++
+            if (hangsOnLoad) {
+                hangsOnLoad = false
+                onResult(true, "")
+                return player.status(media.url, TvStatus.BUFFERING)
+            }
             watch(media, media.startMs) { ok -> onResult(ok, "pretend refusal") }
         }
 
@@ -64,15 +74,20 @@ class CastingTest {
             thread {
                 val result = runCatching {
                     media.subtitlesUrl?.let { subtitles = String(fetch(it)) }
-                    val body = fetch(media.url)
+                    var body = fetch(media.url)
+                    if (media.fragmented) {
+                        check("hvc1" in String(body))
+                        body = fetch(media.url.replace("index.m3u8", "video.m3u8"))
+                        check(fetch(media.url.replace("index.m3u8", "init.mp4")).size > 500)
+                    }
                     if (media.contentType == "application/x-mpegURL") {
                         val lengths = String(body).lines().filter { it.startsWith("#EXTINF:") }
                             .map { it.removePrefix("#EXTINF:").removeSuffix(",").toDouble() }
                         var end = 0.0
                         val first = lengths.indexOfFirst { end += it; end > fromMs / 1000.0 }
                         for (n in first..minOf(first + 1, lengths.lastIndex)) {
-                            val segment = fetch(media.url.replace("index.m3u8", "$n.ts"))
-                            check(segment.size > 10_000 && segment.size % 188 == 0) { "segment $n is ${segment.size} bytes" }
+                            val segment = fetch(media.url.replace("index.m3u8", if (media.fragmented) "$n.m4s" else "$n.ts"))
+                            check(segment.size > 10_000 && (media.fragmented || segment.size % 188 == 0)) { "segment $n is ${segment.size} bytes" }
                         }
                     } else {
                         check(body.size > 10_000)
@@ -213,6 +228,54 @@ class CastingTest {
         play("plain.mp4")
         assertEquals(3, tv.loads)
         assertEquals(Mode.CONVERT, mode())
+    }
+
+    private fun apply(settings: StreamSettings) {
+        val loads = tv.loads
+        onMain { player.changeSettings(settings) }
+        waitFor("$settings") { tv.loads > loads && it.now?.phase == Phase.PLAYING }
+        assertNull(tv.problem)
+    }
+
+    @Test fun appliesChosenSettingsWhilePlaying() {
+        play("long_hevc.mkv")
+        assertTrue(player.state.value.now!!.settings.isAutomatic)
+        onMain { player.seekTo(600_000) }
+        waitFor("jump") { tv.seeks == 1 && it.now?.phase == Phase.PLAYING }
+
+        apply(StreamSettings(keepHevc = true))
+        assertEquals(Mode.REPACKAGE, mode())
+        assertTrue(tv.media!!.fragmented)
+        assertEquals("carries on from the same place", 600_000L, tv.media!!.startMs)
+
+        apply(StreamSettings(maxHeight = 480))
+        assertEquals(Mode.CONVERT, mode())
+        assertTrue(!tv.media!!.fragmented)
+        assertEquals(480, player.state.value.now!!.plan!!.output(Quality.FULL_HD).height)
+    }
+
+    @Test fun goesBackToAutomaticWhenTheTvRefusesTheSettings() {
+        play("long_hevc.mkv")
+        tv.refusals = 1
+        apply(StreamSettings(keepHevc = true))
+        waitFor("automatic") { it.now?.phase == Phase.PLAYING && it.now!!.settings.isAutomatic }
+        assertEquals(Mode.CONVERT, mode())
+        assertEquals(3, tv.loads)
+    }
+
+    @Test fun goesBackToAutomaticWhenTheSettingsHangTheTv() {
+        play("long_hevc.mkv")
+        tv.hangsOnLoad = true
+        onMain { player.changeSettings(StreamSettings(keepHevc = true)) }
+        waitFor("automatic") { tv.loads == 3 && it.now?.phase == Phase.PLAYING && it.now!!.settings.isAutomatic }
+    }
+
+    @Test fun forgetsSettingsForTheNextVideo() {
+        play("long_hevc.mkv")
+        apply(StreamSettings(maxHeight = 480))
+        play("plain.mp4")
+        assertTrue(player.state.value.now!!.settings.isAutomatic)
+        assertEquals(Mode.DIRECT, mode())
     }
 
     @Test fun switchesVideos() {

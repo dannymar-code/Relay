@@ -16,6 +16,8 @@ Relay picks the lightest way that the TV can handle, and moves to the next one i
 
 A Chromecast that Relay doesn't recognise is treated like the oldest model, which every other model can match.
 
+That is Automatic, and what it does is pinned down in `core/src/test/resources/automatic.txt`. The stream settings can keep H.265 as it is for TVs that play it, or pick a size and frame rate. If the TV refuses, Relay goes back to Automatic.
+
 Text subtitles, inside the video or in a separate file, are sent to the TV. Picture-based ones (Blu-ray, DVD) are drawn onto the video.
 
 ## Known limits

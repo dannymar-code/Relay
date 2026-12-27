@@ -28,6 +28,8 @@ data class TvMedia(
     val startMs: Long,
     val subtitlesUrl: String? = null,
     val subtitlesLanguage: String = "en",
+    /** Sent in pieces of MP4 rather than MPEG-TS. */
+    val fragmented: Boolean = false,
 )
 
 enum class TvStatus { BUFFERING, PLAYING, PAUSED, FINISHED, FAILED, CANCELLED }

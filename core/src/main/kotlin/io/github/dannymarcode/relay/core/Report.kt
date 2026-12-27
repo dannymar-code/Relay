@@ -15,7 +15,7 @@ object Report {
         val info = plan.info
         val video = info.video ?: return emptyList()
         val converted = plan.mode == Mode.CONVERT
-        val output = Output.of(video, plan.device, quality)
+        val output = plan.output(quality)
         val fileRate = if (info.duration > 0) (fileSize * 8 / info.duration).toLong() else 0
         return buildList {
             val size = "${video.width} × ${video.height}"
@@ -41,11 +41,12 @@ object Report {
         if (plan.mode == Mode.REPACKAGE) {
             return "The picture is identical to the original. Only the wrapper around it changes, and the sound becomes stereo."
         }
-        val output = Output.of(video, plan.device, quality)
+        val output = plan.output(quality)
         val shrunk = min(output.width, output.height) < min(video.width, video.height) * 0.95
         return buildList {
             add(
                 when {
+                    shrunk && plan.settings.maxHeight != null -> "Softer than the original, because you picked a smaller size."
                     quality == Quality.LIGHT && shrunk ->
                         "Softer than the original. Your phone couldn't convert at full size quickly enough, so it dropped to 720p."
                     shrunk -> "Sharp, but with less fine detail than the original because it's made smaller for the TV."
@@ -73,6 +74,7 @@ object Report {
                     "The picture is bigger than this TV accepts."
                 video.fps > 30.5 -> "This TV can't play ${frames(video.fps)} frames a second at this size."
                 video.rotation != 0 -> "The video is stored sideways and has to be turned."
+                plan.settings.changesPicture -> "The size or frame rate you picked can only be made by converting."
                 else -> "The TV wouldn't play this file as it is."
             }
         }
@@ -81,7 +83,7 @@ object Report {
     /** Film and European TV rates don't divide evenly into the 60 pictures a second most Chromecasts output. */
     fun smoothnessTip(plan: Plan): String? {
         val video = plan.info.video ?: return null
-        val fps = if (plan.mode == Mode.CONVERT) Output.of(video, plan.device, Quality.FULL_HD).rate.fps else video.fps
+        val fps = if (plan.mode == Mode.CONVERT) plan.output(Quality.FULL_HD).rate.fps else video.fps
         return if (fps in 24.9..25.1 || fps in 49.9..50.1) {
             "This video runs at ${frames(fps)} frames a second. If movement looks uneven, turn on 50Hz HDMI mode for your " +
                 "Chromecast in the Google Home app's video settings."
@@ -132,7 +134,7 @@ object Report {
         else -> info.format.substringBefore(',').uppercase(Locale.ROOT)
     }
 
-    private fun frames(fps: Double) = "%.3f".format(Locale.ROOT, fps).trimEnd('0').trimEnd('.')
+    fun frames(fps: Double) = "%.3f".format(Locale.ROOT, fps).trimEnd('0').trimEnd('.')
 
     private fun megabits(bits: Long) = "%.1f Mbps".format(Locale.ROOT, bits / 1e6)
 }

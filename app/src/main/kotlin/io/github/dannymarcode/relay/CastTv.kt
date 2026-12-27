@@ -5,6 +5,8 @@ import android.graphics.Color
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.google.android.gms.cast.Cast
+import com.google.android.gms.cast.HlsSegmentFormat
+import com.google.android.gms.cast.HlsVideoSegmentFormat
 import com.google.android.gms.cast.MediaError
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
@@ -33,6 +35,9 @@ class CastTv(private val session: CastSession, val client: RemoteMediaClient) : 
             .setContentType(media.contentType)
             .setStreamDuration(media.durationMs)
             .setMetadata(MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply { putString(MediaMetadata.KEY_TITLE, media.title) })
+        if (media.fragmented) {
+            info.setHlsSegmentFormat(HlsSegmentFormat.FMP4).setHlsVideoSegmentFormat(HlsVideoSegmentFormat.FMP4)
+        }
         val request = MediaLoadRequestData.Builder().setAutoplay(true).setCurrentTime(media.startMs)
 
         if (media.subtitlesUrl != null) {

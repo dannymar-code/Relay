@@ -79,6 +79,8 @@ class MainActivity : AppCompatActivity() {
             select = player::select,
             dismissSelection = player::dismissSelection,
             changeSelection = player::changeSelection,
+            changeSelectionSettings = player::changeSelectionSettings,
+            changeSettings = player::changeSettings,
             play = { fromStart -> askAboutNotificationsOnce { player.playSelection(fromStart) } },
             pickSubtitles = { picked ->
                 onSubtitlesPicked = picked

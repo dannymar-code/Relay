@@ -6,6 +6,7 @@ import io.github.dannymarcode.relay.core.MediaInfo
 import io.github.dannymarcode.relay.core.Mode
 import io.github.dannymarcode.relay.core.Plan
 import io.github.dannymarcode.relay.core.Quality
+import io.github.dannymarcode.relay.core.StreamSettings
 import io.github.dannymarcode.relay.core.SubtitleTrack
 
 sealed interface Subtitles {
@@ -22,6 +23,7 @@ data class Selection(
     val info: MediaInfo? = null,
     val plan: Plan? = null,
     val tracks: Tracks = Tracks(),
+    val settings: StreamSettings = StreamSettings(),
     val resumeAtMs: Long = 0,
     val error: String? = null,
 )
@@ -35,6 +37,7 @@ data class NowPlaying(
     val phase: Phase,
     val message: String = "",
     val plan: Plan? = null,
+    val settings: StreamSettings = StreamSettings(),
     val positionMs: Long = 0,
     val durationMs: Long = 0,
 ) {

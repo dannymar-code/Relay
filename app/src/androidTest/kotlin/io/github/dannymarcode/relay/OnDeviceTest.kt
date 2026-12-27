@@ -3,10 +3,12 @@ package io.github.dannymarcode.relay
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -20,6 +22,7 @@ import io.github.dannymarcode.relay.core.MediaServer
 import io.github.dannymarcode.relay.core.Mode
 import io.github.dannymarcode.relay.core.Planner
 import io.github.dannymarcode.relay.core.Quality
+import io.github.dannymarcode.relay.core.StreamSettings
 import io.github.dannymarcode.relay.core.SubtitleTrack
 import io.github.dannymarcode.relay.core.Tools
 import io.github.dannymarcode.relay.core.VideoTrack
@@ -125,5 +128,27 @@ class OnDeviceTest {
         instrumentation.uiAutomation.takeScreenshot()?.let { picture ->
             File(context.getExternalFilesDir(null), "full-details.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
+    }
+
+    @Test fun offersStreamSettings() {
+        val film = info.copy(video = info.video!!.copy(codec = "hevc", profile = 2, width = 2378, height = 1080))
+        val now = NowPlaying(
+            video, film, Tracks(film.audio[0]), Phase.PLAYING, plan = Planner.plan(film, video.fileName, DeviceProfile()),
+            durationMs = 6_960_000,
+        )
+        var applied: StreamSettings? = null
+        compose.setContent {
+            RelayTheme { PlayerPage(now, tv.copy(now = now), RelayActions(changeSettings = { applied = it })) {} }
+        }
+        compose.onNodeWithContentDescription("Stream settings").performScrollTo().performClick()
+        compose.onNodeWithText("Automatic (H.264)").assertIsSelected()
+        compose.onNodeWithText("720p").performScrollTo().performClick()
+        compose.onNodeWithText("720p").assertIsSelected()
+        compose.onNodeWithText("Keep H.265").performScrollTo().performClick()
+        assertTrue(compose.onAllNodesWithText("720p").fetchSemanticsNodes().isEmpty())
+        assertEquals(null, applied)
+        compose.onNodeWithText("Apply and resume").performClick()
+        compose.waitForIdle()
+        assertEquals(StreamSettings(keepHevc = true), applied)
     }
 }

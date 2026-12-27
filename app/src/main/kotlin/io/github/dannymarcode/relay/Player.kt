@@ -13,6 +13,7 @@ import io.github.dannymarcode.relay.core.MediaServer
 import io.github.dannymarcode.relay.core.Mode
 import io.github.dannymarcode.relay.core.Plan
 import io.github.dannymarcode.relay.core.Planner
+import io.github.dannymarcode.relay.core.StreamSettings
 import io.github.dannymarcode.relay.core.Tools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -146,6 +147,13 @@ class Player(private val context: Context) {
         state.copy(selection = state.selection?.copy(tracks = tracks))
     }
 
+    fun changeSelectionSettings(settings: StreamSettings) = mutableState.update { state ->
+        val selection = state.selection ?: return@update state
+        val info = selection.info ?: return@update state
+        val plan = Planner.plan(info, selection.video.fileName, deviceProfile(), settings = settings)
+        state.copy(selection = selection.copy(settings = settings, plan = plan))
+    }
+
     fun dismissSelection() {
         selectJob?.cancel()
         mutableState.update { it.copy(selection = null) }
@@ -163,7 +171,7 @@ class Player(private val context: Context) {
         val begin = {
             dismissSelection()
             recoveries = 0
-            start(selection.video, selection.info, selection.tracks, from, Mode.DIRECT)
+            start(selection.video, selection.info, selection.tracks, from, Mode.DIRECT, selection.settings)
         }
         if (tv != null) {
             begin()
@@ -175,7 +183,13 @@ class Player(private val context: Context) {
 
     fun changeTracks(tracks: Tracks) {
         val now = state.value.now ?: return
-        start(now.video, now.info, tracks, now.positionMs, Mode.DIRECT)
+        start(now.video, now.info, tracks, now.positionMs, Mode.DIRECT, now.settings)
+    }
+
+    /** Carries on from the same place with new settings. */
+    fun changeSettings(settings: StreamSettings) {
+        val now = state.value.now ?: return
+        start(now.video, now.info, now.tracks, now.positionMs, Mode.DIRECT, settings)
     }
 
     /** For when the TV accepts a video but shows it badly. */
@@ -264,11 +278,14 @@ class Player(private val context: Context) {
         cleanup.execute { old.close() }
     }
 
-    private fun start(video: Video, known: MediaInfo?, tracks: Tracks, fromMs: Long, atLeast: Mode, message: String = "Getting the video ready") {
+    private fun start(
+        video: Video, known: MediaInfo?, tracks: Tracks, fromMs: Long, atLeast: Mode,
+        settings: StreamSettings = StreamSettings(), message: String = "Getting the video ready",
+    ) {
         playJob?.cancel()
         closeAttempt()
         mutableState.update {
-            it.copy(now = NowPlaying(video, known, tracks, Phase.PREPARING, message, positionMs = fromMs, durationMs = known.durationMs))
+            it.copy(now = NowPlaying(video, known, tracks, Phase.PREPARING, message, settings = settings, positionMs = fromMs, durationMs = known.durationMs))
         }
         PlaybackService.start(context)
 
@@ -280,18 +297,32 @@ class Player(private val context: Context) {
                 val source = withContext(Dispatchers.IO) { ContentSource(context, video.uri) }
                 val current = Attempt(server.publish(source), File(workFolder, System.nanoTime().toString()))
                 attempt = current
-                withContext(Dispatchers.IO) { prepare(current, video, known, tracks, fromMs, atLeast) }
+                withContext(Dispatchers.IO) { prepare(current, video, known, tracks, fromMs, atLeast, settings) }
                 load(current, video, tracks, host, fromMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                fail(e)
+                if (!backToAutomatic("preparing failed: ${e.message}")) fail(e)
             }
         }
     }
 
+    /**
+     * Chosen settings are a bonus and must never be the reason a video won't play. If they
+     * don't work out, carries on from the same place on Automatic. False if already on it.
+     */
+    private fun backToAutomatic(reason: String): Boolean {
+        val now = state.value.now ?: return false
+        if (now.settings.isAutomatic || tv == null) return false
+        log.add("back to automatic from ${now.settings}: $reason")
+        start(now.video, now.info, now.tracks, now.positionMs, Mode.DIRECT, message = "Those settings didn't work, so going back to automatic")
+        return true
+    }
+
     /** Works out how to send the video and gets the beginning ready. Runs off the main thread. */
-    private fun prepare(current: Attempt, video: Video, known: MediaInfo?, tracks: Tracks, fromMs: Long, atLeast: Mode) {
+    private fun prepare(
+        current: Attempt, video: Video, known: MediaInfo?, tracks: Tracks, fromMs: Long, atLeast: Mode, settings: StreamSettings,
+    ) {
         current.folder.mkdirs()
         val entry = current.entry
         val device = deviceProfile()
@@ -300,11 +331,11 @@ class Player(private val context: Context) {
         val burnIn = embedded?.takeIf { !it.isText }
         val audio = info.audio.firstOrNull { it.index == tracks.audio?.index } ?: info.defaultAudio
 
-        if (atLeast < Mode.CONVERT && burnIn == null && Planner.needsScan(info, device)) {
+        if (atLeast < Mode.CONVERT && burnIn == null && Planner.needsScan(info, device, settings)) {
             say("Reading the whole file. This can take a minute")
             info = tools.probe(entry.sourceUrl(), scan = true)
         }
-        val plan = Planner.plan(info, video.fileName, device, audio, burnIn, atLeast)
+        val plan = Planner.plan(info, video.fileName, device, audio, burnIn, atLeast, settings)
         current.plan = plan
         updateNow { it.copy(info = info, plan = plan, durationMs = info.durationMs, tracks = tracks.copy(audio = audio)) }
 
@@ -346,6 +377,7 @@ class Player(private val context: Context) {
                 durationMs = plan.info.durationMs, startMs = fromMs,
                 subtitlesUrl = if (asText) current.entry.subtitlesUrl(host) else null,
                 subtitlesLanguage = (subtitles as? Subtitles.Embedded)?.track?.language?.ifEmpty { null } ?: "en",
+                fragmented = plan.fragmented,
             ),
         ) { accepted, detail -> if (!accepted) rejected(current, detail) }
     }
@@ -365,10 +397,11 @@ class Player(private val context: Context) {
                         "and turn off any VPN.",
                 ),
             )
+            backToAutomatic("TV rejected it") -> Unit
             mode == Mode.CONVERT -> fail(MediaException("Your TV couldn't play this video, even after converting it."))
             else -> start(
                 now.video, now.info, now.tracks, now.positionMs, Mode.entries[mode.ordinal + 1],
-                "Your TV didn't accept that. Trying another way",
+                message = "Your TV didn't accept that. Trying another way",
             )
         }
     }
@@ -489,9 +522,10 @@ class Player(private val context: Context) {
             delay(STALL_MS)
             val now = state.value.now ?: return@launch
             if (current !== attempt || recoveries >= 2 || jumpJob?.isActive == true) return@launch
+            if (backToAutomatic("TV stuck loading")) return@launch
             recoveries++
             log.add("TV has been loading for ${STALL_MS / 1000} s, so starting it again")
-            start(now.video, now.info, now.tracks, now.positionMs, now.mode ?: Mode.DIRECT, "Your TV got stuck, so starting it again")
+            start(now.video, now.info, now.tracks, now.positionMs, now.mode ?: Mode.DIRECT, message = "Your TV got stuck, so starting it again")
         }
     }
 

@@ -110,8 +110,16 @@ class MediaServer : Closeable {
                 sendFile(out, request, item.source, "application/octet-stream", mayRead)
             }
             name == "video" -> item.directType?.let { sendFile(out, request, item.source, it) } ?: notFound(out)
-            name == "index.m3u8" && session != null ->
+            name == "index.m3u8" && session != null && session.plan.fragmented ->
+                sendBytes(out, request, "application/x-mpegURL", Playlist.renderHevcMaster(session.plan, item.source.size).toByteArray())
+            (name == "index.m3u8" || name == "video.m3u8") && session != null ->
                 sendBytes(out, request, "application/x-mpegURL", session.playlist.toByteArray())
+            name == "init.mp4" && session != null ->
+                session.header()?.let { sendBytes(out, request, "video/mp4", it) } ?: notFound(out)
+            name.endsWith(".m4s") && session != null -> {
+                val part = name.removeSuffix(".m4s").toIntOrNull()?.let { session.fragment(it) { hasLeft(client) } }
+                part?.let { sendBytes(out, request, "video/mp4", it.media) } ?: notFound(out)
+            }
             name == "subtitles.vtt" ->
                 item.subtitles?.let { sendBytes(out, request, "text/vtt; charset=utf-8", it.readBytes()) } ?: notFound(out)
             name.endsWith(".ts") && segment != null && session != null -> {
