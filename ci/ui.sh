@@ -21,6 +21,16 @@ wait_for() {
     local pattern=$1 tries=${2:-30}
     for _ in $(seq "$tries"); do
         read_screen
+        # The emulator's own apps sometimes freeze while it starts up. Relay freezing is another matter.
+        if grep -q "isn.*t responding" "$SCREEN.lines"; then
+            if grep -q "Relay isn.*t responding" "$SCREEN.lines"; then
+                echo "RELAY FROZE"
+                return 1
+            fi
+            tap 'text="Wait"'
+            sleep 2
+            continue
+        fi
         grep -qE "$pattern" "$SCREEN.lines" && return 0
         sleep 2
     done
