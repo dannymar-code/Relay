@@ -284,7 +284,7 @@ class EngineTest {
 
     @Test fun easesOffWhenBusyAndRecoversAfterwards() {
         val file = sample(
-            "busy.mkv", 140, "s=1920x1080:r=24", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+            "busy.mkv", 140, "s=1344x756:r=24", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
             "log-level=none:keyint=48", "-b:v", "3M", "-c:a", "ac3",
         )
         val source = FileSource(file)
@@ -301,7 +301,7 @@ class EngineTest {
         val heights = mutableListOf<Int>()
         var lastVideo = -1.0
         for (n in made.segments.indices) {
-            source.delayMs = if (n in 8..14) 60 else 0
+            source.delayMs = if (n in 6..17) 110 else 0
             val body = fetch(entry.playlistUrl("127.0.0.1").replace("index.m3u8", "$n.ts")).let { assertEquals(200, it.first); it.second }
             val times = times(body)
             for (kind in listOf("video", "audio")) {
@@ -315,13 +315,13 @@ class EngineTest {
             heights += run(ffprobe, "-v", "error", "-select_streams", "v", "-show_entries", "stream=height", "-of", "csv=p=0", shape.path)
                 .trim().lines().first().trim(',').toInt()
             // Hurried while busy, to use up the lead. Then slow enough to build one again.
-            Thread.sleep(if (n < 15) 400 else 1700)
+            Thread.sleep(if (n < 18) 300 else 1700)
         }
         val story = "$log\n$heights"
         assertTrue(story, "easing off to QUICK" in story)
         assertTrue(story, "easing off to LIGHT" in story)
         assertTrue(story, "going back up to" in story)
-        assertTrue(story, 720 in heights && heights.first() == 1080)
+        assertTrue(story, 720 in heights && heights.first() == 756)
     }
 
     @Test fun refusesToStartWithoutAWorkingVideoChip() {

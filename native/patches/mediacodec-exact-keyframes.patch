@@ -48,7 +48,7 @@ index 99668ad..924ce89 100644
  
      av_log_set_flags(AV_LOG_SKIP_REPEATED);
 diff --git a/libavcodec/mediacodecenc.c b/libavcodec/mediacodecenc.c
-index e76ea81..cf02896 100644
+index e76ea81..0d46911 100644
 --- a/libavcodec/mediacodecenc.c
 +++ b/libavcodec/mediacodecenc.c
 @@ -76,6 +76,13 @@ typedef struct MediaCodecEncContext {
@@ -65,7 +65,18 @@ index e76ea81..cf02896 100644
  } MediaCodecEncContext;
  
  enum {
-@@ -357,6 +364,19 @@ static av_cold int mediacodec_init(AVCodecContext *avctx)
+@@ -143,7 +150,9 @@ static int mediacodec_init_bsf(AVCodecContext *avctx)
+     if (avctx->pix_fmt == AV_PIX_FMT_MEDIACODEC)
+         return 0;
+ 
+-    s->extract_extradata = (avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) &&
++    /* Relay: every restart puts the headers in the stream, so there's no need for a trial run to get them. */
++    s->extract_extradata = !s->restart_on_forced &&
++                           (avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) &&
+                            extract_extradata_support(avctx);
+     if (!crop_right && !crop_bottom && !s->extract_extradata)
+         return 0;
+@@ -357,6 +366,19 @@ static av_cold int mediacodec_init(AVCodecContext *avctx)
  
      ret = ff_AMediaCodec_getConfigureFlagEncode(s->codec);
      ret = ff_AMediaCodec_configure(s->codec, format, s->window, NULL, ret);
@@ -85,7 +96,7 @@ index e76ea81..cf02896 100644
      if (ret) {
          av_log(avctx, AV_LOG_ERROR, "MediaCodec configure failed, %s\n", av_err2str(ret));
          if (avctx->pix_fmt == AV_PIX_FMT_YUV420P)
-@@ -385,6 +405,11 @@ static av_cold int mediacodec_init(AVCodecContext *avctx)
+@@ -385,6 +407,11 @@ static av_cold int mediacodec_init(AVCodecContext *avctx)
  
      ret = mediacodec_generate_extradata(avctx);
  
@@ -97,7 +108,7 @@ index e76ea81..cf02896 100644
  bailout:
      if (format)
          ff_AMediaFormat_delete(format);
-@@ -401,7 +426,12 @@ static int mediacodec_receive(AVCodecContext *avctx, AVPacket *pkt)
+@@ -401,7 +428,12 @@ static int mediacodec_receive(AVCodecContext *avctx, AVPacket *pkt)
      int ret;
      int extradata_size = 0;
      int64_t timeout_us = s->eof_sent ? OUTPUT_DEQUEUE_TIMEOUT_US : 0;
@@ -111,7 +122,7 @@ index e76ea81..cf02896 100644
  
      if (ff_AMediaCodec_infoTryAgainLater(codec, index))
          return AVERROR(EAGAIN);
-@@ -419,8 +449,12 @@ static int mediacodec_receive(AVCodecContext *avctx, AVPacket *pkt)
+@@ -419,8 +451,12 @@ static int mediacodec_receive(AVCodecContext *avctx, AVPacket *pkt)
      if (index < 0)
          return AVERROR_EXTERNAL;
  
@@ -126,22 +137,28 @@ index e76ea81..cf02896 100644
  
      out_buf = ff_AMediaCodec_getOutputBuffer(codec, index, &out_size);
      if (!out_buf) {
-@@ -542,6 +576,32 @@ static int mediacodec_send(AVCodecContext *avctx,
+@@ -542,6 +578,38 @@ static int mediacodec_send(AVCodecContext *avctx,
      return 0;
  }
  
 +/*
 + * Relay: a sync frame request takes effect "soon", which differs between chips.
-+ * Segments have to begin with a keyframe on an exact frame, and a freshly started
-+ * encoder always begins with one, so finish the stream and start another.
++ * Segments have to begin with a keyframe on an exact frame, and a new encoder
++ * always begins with one, so finish this one and start another. It isn't reused,
++ * because the end marker can turn up again after a flush.
 + */
 +static int restart_encoder(AVCodecContext *avctx)
 +{
 +    MediaCodecEncContext *s = avctx->priv_data;
-+    int ret = ff_AMediaCodec_stop(s->codec);
-+    if (!ret)
-+        ret = ff_AMediaCodec_configure(s->codec, s->format, NULL, NULL,
-+                                       ff_AMediaCodec_getConfigureFlagEncode(s->codec));
++    int ret;
++
++    ff_AMediaCodec_stop(s->codec);
++    ff_AMediaCodec_delete(s->codec);
++    s->codec = ff_AMediaCodec_createEncoderByType("video/avc", s->use_ndk_codec);
++    if (!s->codec)
++        return AVERROR_EXTERNAL;
++    ret = ff_AMediaCodec_configure(s->codec, s->format, NULL, NULL,
++                                   ff_AMediaCodec_getConfigureFlagEncode(s->codec));
 +    if (!ret)
 +        ret = ff_AMediaCodec_start(s->codec);
 +    if (ret) {
@@ -159,7 +176,7 @@ index e76ea81..cf02896 100644
  static int mediacodec_encode(AVCodecContext *avctx, AVPacket *pkt)
  {
      MediaCodecEncContext *s = avctx->priv_data;
-@@ -561,6 +621,12 @@ static int mediacodec_encode(AVCodecContext *avctx, AVPacket *pkt)
+@@ -561,6 +629,12 @@ static int mediacodec_encode(AVCodecContext *avctx, AVPacket *pkt)
          }
  
          ret = mediacodec_receive(avctx, pkt);
@@ -172,7 +189,7 @@ index e76ea81..cf02896 100644
          if (s->bsf) {
              if (!ret || ret == AVERROR_EOF)
                  ret = av_bsf_send_packet(s->bsf, pkt);
-@@ -572,15 +638,32 @@ static int mediacodec_encode(AVCodecContext *avctx, AVPacket *pkt)
+@@ -572,15 +646,32 @@ static int mediacodec_encode(AVCodecContext *avctx, AVPacket *pkt)
          if (ret < 0 && ret != AVERROR(EAGAIN))
              return ret;
  
@@ -206,7 +223,16 @@ index e76ea81..cf02896 100644
          else if (ret != AVERROR(EAGAIN))
              return ret;
      }
-@@ -685,6 +768,7 @@ static int mediacodec_generate_extradata(AVCodecContext *avctx)
+@@ -649,7 +740,7 @@ static int mediacodec_generate_extradata(AVCodecContext *avctx)
+     size_t side_size;
+     uint8_t *side;
+ 
+-    if (!(avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER))
++    if (!(avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) || s->restart_on_forced)
+         return 0;
+ 
+     if (!s->extract_extradata) {
+@@ -685,6 +776,7 @@ static int mediacodec_generate_extradata(AVCodecContext *avctx)
  bailout:
      if (s->eof_sent) {
          s->eof_sent = 0;
@@ -214,7 +240,7 @@ index e76ea81..cf02896 100644
          ff_AMediaCodec_flush(s->codec);
      }
      av_bsf_flush(s->bsf);
-@@ -706,6 +790,11 @@ static av_cold int mediacodec_close(AVCodecContext *avctx)
+@@ -706,6 +798,11 @@ static av_cold int mediacodec_close(AVCodecContext *avctx)
          s->window = NULL;
      }
  
@@ -226,7 +252,7 @@ index e76ea81..cf02896 100644
      av_bsf_free(&s->bsf);
      av_frame_free(&s->frame);
  
-@@ -751,6 +840,8 @@ static const AVCodecHWConfigInternal *const mediacodec_hw_configs[] = {
+@@ -751,6 +848,8 @@ static const AVCodecHWConfigInternal *const mediacodec_hw_configs[] = {
                      0, AV_OPT_TYPE_CONST, {.i64 = BITRATE_MODE_CBR}, 0, 0, VE, .unit = "bitrate_mode" },            \
      { "cbr_fd", "Constant bitrate mode with frame drops",                                                           \
                      0, AV_OPT_TYPE_CONST, {.i64 = BITRATE_MODE_CBR_FD}, 0, 0, VE, .unit = "bitrate_mode" },         \
