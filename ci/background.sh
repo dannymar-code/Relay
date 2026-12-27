@@ -11,7 +11,7 @@ failed=0
 
 cast() {
     adb logcat -c
-    adb shell am start -W -n "$APP/.PretendCastActivity" --es path "$VIDEO" "$@" > /dev/null
+    adb shell am start -n "$APP/.PretendCastActivity" --es path "$VIDEO" "$@" > /dev/null
     for _ in $(seq 60); do
         adb logcat -d -s PretendTv | grep -q 'part 2 took' && return 0
         sleep 1
