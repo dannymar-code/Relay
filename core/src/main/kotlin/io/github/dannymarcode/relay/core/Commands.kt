@@ -13,6 +13,9 @@ enum class Quality(val maxHeight: Int, val preset: String, val maxRate: Int) {
 
 /** Builds FFmpeg command lines. Kept free of Android so it can be tested on a desktop. */
 object Commands {
+    /** Room FFmpeg makes at the very beginning for the run-in of AAC sound, which is 1024 samples. */
+    const val START_SHIFT = 1024.0 / 48000
+
     /** Replaced by tests to see what happens when a phone doesn't have one. */
     var chipEncoder = "h264_mediacodec"
 
@@ -22,7 +25,7 @@ object Commands {
      * Timestamps stay those of the original file (-copyts), so segments made by
      * separate runs, before and after a seek, still line up on the TV.
      */
-    fun segments(plan: Plan, input: String, first: Int, outputDir: String, quality: Quality): List<String> = buildList {
+    fun segments(plan: Plan, input: String, first: Int, outputDir: String, quality: Quality, takesOverFromStart: Boolean = false): List<String> = buildList {
         val origin = plan.segments[first].start
         val video = plan.info.video!!
         val copy = plan.mode == Mode.REPACKAGE
@@ -82,9 +85,9 @@ object Commands {
         add("-max_muxing_queue_size", "4096", "-f", "segment", "-segment_format", "mpegts")
         // One continuous stream cut into files, rather than a new stream in each, which players can trip over.
         add("-individual_header_trailer", "0")
-        // Otherwise a run from the very beginning is shifted by 21 ms compared to later ones, which would
-        // show as an uneven frame when one takes over from another.
-        if (!copy) add("-avoid_negative_ts", "disabled", "-segment_format_options", "avoid_negative_ts=disabled")
+        // FFmpeg shifts a run from the very beginning by a little, so one that takes over from it has to match
+        // or there would be an uneven frame at the join.
+        if (takesOverFromStart && plan.audio != null) add("-output_ts_offset", seconds(START_SHIFT))
         if (laterStarts.isEmpty()) {
             add("-segment_time", "1000000")
         } else {

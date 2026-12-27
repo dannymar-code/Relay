@@ -285,7 +285,7 @@ class CastingTest {
         play("long_hevc.mkv")
         apply(StreamSettings(useChip = true))
         // The emulator has no real chip, only a program standing in for one, which may be too slow.
-        assumeFalse("only managed" in player.recentActivity().substringAfterLast("sending long_hevc.mkv to the TV as CONVERT from 0 s\n", ""))
+        assumeFalse(!player.state.value.now!!.settings.useChip && player.recentActivity().lines().takeLast(20).any { "only managed" in it })
         val now = player.state.value.now!!
         Log.i("RelayTest", "video chip: ${now.settings} ${player.liveFigures()}, similarity ${player.measureSimilarity()}")
         Log.i("RelayTest", "activity:\n${player.recentActivity()}")
@@ -335,6 +335,44 @@ class CastingTest {
         }
         Thread.sleep(500)
         assertNull(player.state.value.now)
+    }
+
+    @Test fun carriesOnWhenTheTvStopsEarly() {
+        play("long_hevc.mkv")
+        onMain { player.progress(tv.media!!.url, 40_000) }
+        onMain { player.status(tv.media!!.url, TvStatus.FINISHED) }
+        waitFor("it to start again") { tv.loads == 2 && it.now?.phase == Phase.PLAYING }
+        assertEquals(40_000L, tv.media!!.startMs)
+        onMain { player.status(tv.media!!.url, TvStatus.CANCELLED) }
+        waitFor("it to start again") { tv.loads == 3 && it.now?.phase == Phase.PLAYING }
+        // Third time, say so rather than closing or going round for ever.
+        onMain { player.status(tv.media!!.url, TvStatus.FINISHED) }
+        assertEquals(Phase.FAILED, player.state.value.now?.phase)
+        assertTrue("TV stopped early" in player.recentActivity())
+    }
+
+    @Test fun experimentalSettingsAreDroppedWhenTheTvStopsEarly() {
+        play("long_hevc.mkv")
+        apply(StreamSettings(easeOff = true))
+        onMain { player.status(tv.media!!.url, TvStatus.FINISHED) }
+        waitFor("automatic") { tv.loads == 3 && it.now?.phase == Phase.PLAYING && it.now!!.settings.isAutomatic }
+        assertTrue(!open("plain.mp4").settings.hasExtras)
+    }
+
+    @Test fun finishesNormallyAtTheEnd() {
+        play("plain.mp4")
+        onMain { player.status(tv.media!!.url, TvStatus.FINISHED) }
+        assertNull(player.state.value.now)
+    }
+
+    @Test fun losingTheTvIsExplainedAndCanBeRetried() {
+        play("plain.mp4")
+        onMain { player.disconnected(error = 7) }
+        assertEquals(Phase.FAILED, player.state.value.now?.phase)
+        onMain { player.retry() }
+        assertEquals(Phase.FAILED, player.state.value.now?.phase)
+        onMain { player.connected(tv) }
+        waitFor("it to play again") { tv.loads == 2 && it.now?.phase == Phase.PLAYING }
     }
 
     @Test fun switchesVideos() {

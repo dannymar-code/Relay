@@ -38,6 +38,9 @@ tap 'content-desc="More"'
 wait_for 'text="About Relay"' || exit 1
 tap 'text="About Relay"'
 wait_for 'text="Version 0' || exit 1
+grep -q 'Copy report' "$SCREEN.lines" || { echo "No Copy report button"; exit 1; }
+tap 'text="Copy report"'
+wait_for 'text="Copied"' || exit 1
 show_screen
 
 ci/background.sh | tee "$OUT/background.txt"

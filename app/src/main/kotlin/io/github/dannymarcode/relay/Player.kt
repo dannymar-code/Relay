@@ -1,7 +1,9 @@
 package io.github.dannymarcode.relay
 
+import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import io.github.dannymarcode.relay.core.ActivityLog
@@ -36,6 +38,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.Charset
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
@@ -72,7 +75,7 @@ class Player(private val context: Context) {
     private var jumpJob: Job? = null
     private var stallJob: Job? = null
     private var recoveries = 0
-    private val log = ActivityLog()
+    private val log = ActivityLog(File(context.filesDir, "report.txt"))
 
     /** Where a jump is heading. The TV keeps reporting the old place until it gets there. */
     private var jumpingTo: Long? = null
@@ -83,6 +86,11 @@ class Player(private val context: Context) {
         var plan: Plan? = null
         var url: String? = null
         var failed = false
+
+        /** When the TV was told to play it, and when it first did. */
+        var sentAt = 0L
+        var playedAt = 0L
+        var lastStatus: TvStatus? = null
         @Volatile var session: HlsSession? = null
             private set
         private var closed = false
@@ -108,6 +116,11 @@ class Player(private val context: Context) {
         // Anything here was left by a run that was killed.
         workFolder.deleteRecursively()
         workFolder.mkdirs()
+        noteLastExit()
+        if (choices.getBoolean(TRYING_EXTRAS, false)) {
+            log.add("the app closed while trying experimental settings, so they are off now")
+            forgetExtras()
+        }
     }
 
     // ---- Choosing a video ----
@@ -150,7 +163,7 @@ class Player(private val context: Context) {
     }
 
     fun changeSelectionSettings(settings: StreamSettings) {
-        rememberChip(settings.useChip)
+        rememberExtras(settings)
         mutableState.update { state ->
             val selection = state.selection ?: return@update state
             val info = selection.info ?: return@update state
@@ -193,15 +206,36 @@ class Player(private val context: Context) {
         start(now.video, now.info, tracks, now.positionMs, Mode.DIRECT, now.settings)
     }
 
-    /** Every video starts on Automatic, except that using the video chip is remembered. */
-    private fun usualSettings() = StreamSettings(useChip = choices.getBoolean(USE_CHIP, false))
+    /** Every video starts on Automatic, except that the experimental extras are remembered. */
+    private fun usualSettings() =
+        StreamSettings(useChip = choices.getBoolean(USE_CHIP, false), easeOff = choices.getBoolean(EASE_OFF, false))
 
-    private fun rememberChip(use: Boolean) = choices.edit().putBoolean(USE_CHIP, use).apply()
+    private fun rememberExtras(settings: StreamSettings) =
+        choices.edit().putBoolean(USE_CHIP, settings.useChip).putBoolean(EASE_OFF, settings.easeOff).apply()
+
+    private fun forgetExtras() = choices.edit().clear().apply()
+
+    /** Marks experimental settings as on trial, so that if they bring down the app they aren't used again. */
+    private fun tryingExtras(trying: Boolean) = choices.edit().putBoolean(TRYING_EXTRAS, trying).commit()
+
+    private fun noteLastExit() {
+        log.add("--- started version ${runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()}")
+        if (Build.VERSION.SDK_INT >= 30) runCatching {
+            context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 1).firstOrNull()?.let {
+                log.add("last time it closed: reason ${it.reason}, ${it.description ?: "no description"}")
+            }
+        }
+        val usual = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            log.add("CRASH ${error.stackTraceToString().take(2500)}")
+            usual?.uncaughtException(thread, error)
+        }
+    }
 
     /** Carries on from the same place with new settings. */
     fun changeSettings(settings: StreamSettings) {
         val now = state.value.now ?: return
-        rememberChip(settings.useChip)
+        rememberExtras(settings)
         start(now.video, now.info, now.tracks, now.positionMs, Mode.DIRECT, settings)
     }
 
@@ -213,7 +247,14 @@ class Player(private val context: Context) {
 
     fun retry() {
         val now = state.value.now ?: return
-        start(now.video, now.info, now.tracks, now.positionMs, Mode.DIRECT)
+        recoveries = 0
+        val again = { start(now.video, now.info, now.tracks, now.positionMs, Mode.DIRECT) }
+        if (tv != null) {
+            again()
+        } else {
+            whenConnected = again
+            mutableChooseDevice.tryEmit(Unit)
+        }
     }
 
     fun togglePause() {
@@ -275,6 +316,7 @@ class Player(private val context: Context) {
     }
 
     private fun clearPlayback() {
+        tryingExtras(false)
         playJob?.cancel()
         closeAttempt()
         mutableState.update { it.copy(now = null) }
@@ -328,14 +370,14 @@ class Player(private val context: Context) {
      */
     private fun backToAutomatic(reason: String): Boolean {
         val now = state.value.now ?: return false
-        // The chip only matters when converting, so don't blame it for anything else.
-        val chip = now.settings.useChip && now.mode == Mode.CONVERT
-        if (!chip && now.settings.copy(useChip = false).isAutomatic || tv == null) return false
+        // The extras only matter when converting, so don't blame them for anything else.
+        val extras = now.settings.hasExtras && now.mode == Mode.CONVERT
+        if (!extras && now.settings.withoutExtras().isAutomatic || tv == null) return false
         log.add("back to automatic from ${now.settings}: $reason")
-        if (chip) rememberChip(false)
+        if (extras) forgetExtras()
         start(
             now.video, now.info, now.tracks, now.positionMs, Mode.DIRECT,
-            message = if (chip) "Your phone's video chip didn't manage this, so going back to the usual way"
+            message = if (extras) "The experimental settings didn't manage this, so going back to the usual way"
             else "Those settings didn't work, so going back to automatic",
         )
         return true
@@ -359,6 +401,10 @@ class Player(private val context: Context) {
         }
         val plan = Planner.plan(info, video.fileName, device, audio, burnIn, atLeast, settings)
         current.plan = plan
+        if (plan.mode == Mode.CONVERT && plan.settings.hasExtras) tryingExtras(true)
+        // Enough to see how it got going, plus anything that goes wrong later.
+        val requests = AtomicInteger()
+        entry.onRequest = { what, status -> if (requests.incrementAndGet() <= 12 || status != 200) log.add("TV asked for $what: $status") }
         updateNow { it.copy(info = info, plan = plan, durationMs = info.durationMs, tracks = tracks.copy(audio = audio)) }
 
         if (embedded?.isText == true) {
@@ -388,7 +434,9 @@ class Player(private val context: Context) {
         val tv = tv ?: throw MediaException("The connection to the TV was lost.")
         val plan = current.plan!!
         val url = if (plan.mode == Mode.DIRECT) current.entry.directUrl(host) else current.entry.playlistUrl(host)
-        log.add("sending ${video.fileName} to the TV as ${plan.mode} from ${fromMs / 1000} s")
+        val shape = plan.info.video?.let { "${it.codec} ${it.width}x${it.height} ${it.pixelFormat} %.3f fps".format(it.fps) }
+        log.add("sending ${video.fileName} ($shape) to ${tv.model} as ${plan.mode} from ${fromMs / 1000} s, ${plan.settings}")
+        current.sentAt = SystemClock.elapsedRealtime()
         current.url = url
 
         val subtitles = tracks.subtitles
@@ -429,9 +477,29 @@ class Player(private val context: Context) {
         }
     }
 
+    /** The video ended long before it should have. Never just close without a word. */
+    private fun stoppedEarly(current: Attempt, reason: String) {
+        if (current !== attempt || current.failed) return
+        current.failed = true
+        val now = state.value.now ?: return
+        log.add("TV stopped early: $reason")
+        when {
+            backToAutomatic("TV stopped early") -> Unit
+            recoveries < 2 -> {
+                recoveries++
+                start(
+                    now.video, now.info, now.tracks, now.positionMs, now.mode ?: Mode.DIRECT, now.settings,
+                    "Your TV stopped the video, so starting it again",
+                )
+            }
+            else -> fail(MediaException("Your TV keeps stopping this video. You can copy a report from the menu, under About Relay."))
+        }
+    }
+
     private fun fail(error: Throwable) {
         Log.e(TAG, "playback failed", error)
         log.add("failed: $error ${error.cause?.message.orEmpty().takeLast(300)}")
+        tryingExtras(false)
         closeAttempt()
         updateNow { it.copy(phase = Phase.FAILED, message = explain(error)) }
     }
@@ -485,16 +553,24 @@ class Player(private val context: Context) {
 
     fun connected(tv: Tv) {
         this.tv = tv
+        log.add("connected to ${tv.name}, ${tv.model}")
         mutableState.update { it.copy(device = tv.name, deviceModel = tv.model) }
         val waiting = whenConnected
         whenConnected = null
         waiting?.invoke()
     }
 
-    fun disconnected() {
+    /** [error] is 0 when someone chose to disconnect. */
+    fun disconnected(error: Int = 0) {
+        if (tv != null || error != 0) log.add("TV disconnected, code $error")
         whenConnected = null
         savePosition()
-        clearPlayback()
+        if (error != 0 && state.value.now != null) {
+            if (state.value.now?.settings?.hasExtras == true) forgetExtras()
+            fail(MediaException("Your TV disconnected. Try again, or restart it if this keeps happening."))
+        } else {
+            clearPlayback()
+        }
         tv = null
         mutableState.update { it.copy(device = null) }
     }
@@ -511,6 +587,8 @@ class Player(private val context: Context) {
         }
         val before = state.value.now?.positionMs ?: 0
         updateNow { if (it.phase == Phase.PLAYING || it.phase == Phase.PAUSED) it.copy(positionMs = positionMs) else it }
+        val playedAt = attempt?.playedAt ?: 0
+        if (playedAt > 0 && SystemClock.elapsedRealtime() - playedAt > 30_000 && choices.getBoolean(TRYING_EXTRAS, false)) tryingExtras(false)
         // Save every 10 seconds in case the app is killed.
         if (before / 10_000 != positionMs / 10_000) savePosition()
     }
@@ -519,18 +597,34 @@ class Player(private val context: Context) {
     fun status(url: String?, status: TvStatus) {
         val current = attempt ?: return
         if (current.url == null || url != null && url != current.url) return
+        if (status != current.lastStatus) log.add("TV says $status")
+        current.lastStatus = status
         watchForStall(current, status)
         when (status) {
             TvStatus.BUFFERING -> updateNow { it.copy(phase = Phase.BUFFERING) }
-            TvStatus.PLAYING -> updateNow { it.copy(phase = Phase.PLAYING) }
+            TvStatus.PLAYING -> {
+                if (current.playedAt == 0L) current.playedAt = SystemClock.elapsedRealtime()
+                updateNow { it.copy(phase = Phase.PLAYING) }
+            }
             TvStatus.PAUSED -> updateNow { it.copy(phase = Phase.PAUSED) }
             TvStatus.FAILED -> rejected(current, "playback error")
             TvStatus.FINISHED -> {
-                state.value.now?.let { positions.edit().remove(key(it.video)).apply() }
-                clearPlayback()
+                val now = state.value.now ?: return
+                if (now.durationMs - now.positionMs > maxOf(60_000, now.durationMs / 10)) {
+                    stoppedEarly(current, "it says it finished at ${now.positionMs / 1000} s")
+                } else {
+                    positions.edit().remove(key(now.video)).apply()
+                    clearPlayback()
+                }
             }
-            // Someone stopped it with another remote.
-            TvStatus.CANCELLED -> if (state.value.now?.phase != Phase.BUFFERING) stop()
+            TvStatus.CANCELLED -> when {
+                // About the video that this one is replacing.
+                state.value.now?.phase == Phase.BUFFERING -> Unit
+                current.playedAt == 0L || SystemClock.elapsedRealtime() - current.playedAt < 15_000 ->
+                    stoppedEarly(current, "it was cancelled")
+                // Someone stopped it with another remote.
+                else -> stop()
+            }
         }
     }
 
@@ -567,11 +661,15 @@ class Player(private val context: Context) {
 
     fun recentActivity(): String = log.toString()
 
+    fun note(text: String) = log.add(text)
+
     private fun deviceProfile() = DeviceProfile.forModel(tv?.model)
 
     private companion object {
         const val TAG = "Relay"
         const val USE_CHIP = "use video chip"
+        const val EASE_OFF = "ease off"
+        const val TRYING_EXTRAS = "trying extras"
         const val STALL_MS = 25_000L
         val cleanup = Executors.newSingleThreadExecutor()
     }

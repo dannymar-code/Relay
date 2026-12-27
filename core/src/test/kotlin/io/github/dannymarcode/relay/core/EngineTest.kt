@@ -290,7 +290,7 @@ class EngineTest {
         val source = FileSource(file)
         entry = server.publish(source)
         val tools = Tools(ffmpeg, probe)
-        val made = Planner.plan(tools.probe(entry.sourceUrl()), file.name, DeviceProfile())
+        val made = Planner.plan(tools.probe(entry.sourceUrl()), file.name, DeviceProfile(), settings = StreamSettings(easeOff = true))
         val log = ActivityLog()
         val active = HlsSession(made, tools, File(work, "hls"), log, holdNanos = 1_000_000_000L, sourceUrl = entry::sourceUrl)
         session = active

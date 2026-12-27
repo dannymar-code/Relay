@@ -18,7 +18,7 @@ A Chromecast that Relay doesn't recognise is treated like the oldest model, whic
 
 That is Automatic, and what it does is pinned down in `core/src/test/resources/automatic.txt`. The stream settings can keep H.265 as it is for TVs that play it, or pick a size and frame rate. If the TV refuses, Relay goes back to Automatic.
 
-If the phone gets busy or hot while converting, Relay eases off to a quicker setting and then 720p, and goes back up later. There is also an experimental setting to convert with the phone's video chip. Its first piece is checked for exact timing and a matching picture before it is used. `native/patches` has the change to FFmpeg that makes its cuts exact.
+Two experimental settings are off unless chosen. One eases off to a quicker setting and then 720p if the phone gets too busy, and goes back up later. The other converts with the phone's video chip. Its first piece is checked for exact timing and a matching picture before it is used. `native/patches` has the change to FFmpeg that makes its cuts exact.
 
 Text subtitles, inside the video or in a separate file, are sent to the TV. Picture-based ones (Blu-ray, DVD) are drawn onto the video.
 

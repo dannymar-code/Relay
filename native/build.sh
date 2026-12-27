@@ -81,7 +81,7 @@ echo "== ffmpeg"
         --extra-cflags="-I$PREFIX/include" --extra-ldflags="-L$PREFIX/lib $LDFLAGS" \
         --enable-pic --enable-static --disable-shared --disable-doc --disable-debug \
         --disable-ffplay --disable-ffprobe --disable-avdevice --disable-vulkan --disable-hwaccels \
-        --enable-gpl --enable-zlib --enable-jni --enable-mediacodec --enable-libx264 --enable-libdav1d \
+        --enable-gpl --enable-zlib --enable-jni --enable-mediacodec --disable-decoder='*_mediacodec' --enable-libx264 --enable-libdav1d \
         --disable-encoders --enable-encoder=aac,h264_mediacodec,libx264,pcm_s16le,webvtt,wrapped_avframe \
         --disable-muxers --enable-muxer=mp4,mpegts,null,segment,webvtt \
         --disable-protocols --enable-protocol=file,http,pipe,tcp ||

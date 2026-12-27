@@ -137,7 +137,7 @@ fun RelayScreen(
                         Icon(painterResource(R.drawable.ic_folder), contentDescription = "Browse files")
                     }
                     castButton()
-                    MoreMenu()
+                    MoreMenu(actions.recentActivity)
                 },
             )
         },

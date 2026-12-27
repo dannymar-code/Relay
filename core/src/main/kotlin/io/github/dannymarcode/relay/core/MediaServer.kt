@@ -45,6 +45,9 @@ class MediaServer : Closeable {
         @Volatile var contacted = false
             internal set
 
+        /** Told about the TV's requests and how they were answered. */
+        @Volatile var onRequest: (what: String, status: Int) -> Unit = { _, _ -> }
+
         fun serveDirect(contentType: String) { session = null; directType = contentType }
         fun serveSession(session: HlsSession) { directType = null; this.session = session }
         fun serveSubtitles(file: File?) { subtitles = file }
@@ -99,8 +102,10 @@ class MediaServer : Closeable {
         if (request.method != "GET" && request.method != "HEAD") return respond(out, 405, "text/plain", 0)
         if (item == null) return notFound(out)
         if (!request.local) item.contacted = true
+        val reply = { status: Int -> if (!request.local) item.onRequest(request.path.getOrNull(1).orEmpty(), status) }
 
         val name = request.path.getOrNull(1).orEmpty()
+        if (!name.endsWith(".ts")) reply(200)
         val session = item.session
         val segment = name.removeSuffix(".ts").toIntOrNull()
         when {
@@ -125,7 +130,9 @@ class MediaServer : Closeable {
             name.endsWith(".ts") && segment != null && session != null -> {
                 // Open before anything can delete it; the data stays readable afterwards.
                 val file = session.segment(segment) { hasLeft(client) }
-                val stream = file?.let { runCatching { it.inputStream() }.getOrNull() } ?: return notFound(out)
+                val stream = file?.let { runCatching { it.inputStream() }.getOrNull() }
+                reply(if (stream == null) 404 else 200)
+                if (stream == null) return notFound(out)
                 stream.use {
                     respond(out, 200, "video/mp2t", it.channel.size())
                     if (request.method == "GET") it.copyTo(out, BUFFER)

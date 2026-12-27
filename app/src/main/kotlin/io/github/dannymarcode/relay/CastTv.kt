@@ -106,9 +106,9 @@ class CastConnection(private val context: Context, private val player: Player) {
         volumeListener.onVolumeChanged()
     }
 
-    private fun lost() {
+    private fun lost(error: Int = 0) {
         release()
-        player.disconnected()
+        player.disconnected(error)
     }
 
     private fun release() {
@@ -143,6 +143,7 @@ class CastConnection(private val context: Context, private val player: Player) {
 
         override fun onMediaError(error: MediaError) {
             Log.w(TAG, "TV reported ${error.type} ${error.reason} ${error.detailedErrorCode}")
+            player.note("TV reported ${error.type} ${error.reason} ${error.detailedErrorCode}")
         }
     }
 
@@ -155,9 +156,9 @@ class CastConnection(private val context: Context, private val player: Player) {
     private val sessionListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarted(session: CastSession, sessionId: String) = connected(session)
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = connected(session)
-        override fun onSessionEnded(session: CastSession, error: Int) = lost()
+        override fun onSessionEnded(session: CastSession, error: Int) = lost(error)
         override fun onSessionStartFailed(session: CastSession, error: Int) = lost()
-        override fun onSessionResumeFailed(session: CastSession, error: Int) = lost()
+        override fun onSessionResumeFailed(session: CastSession, error: Int) = lost(error)
         override fun onSessionStarting(session: CastSession) = Unit
         override fun onSessionEnding(session: CastSession) = Unit
         override fun onSessionResuming(session: CastSession, sessionId: String) = Unit

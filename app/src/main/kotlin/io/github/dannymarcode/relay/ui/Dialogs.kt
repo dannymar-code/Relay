@@ -180,7 +180,7 @@ private fun Comparison(changes: List<Change>) {
 }
 
 @Composable
-fun MoreMenu() {
+fun MoreMenu(recentActivity: () -> String) {
     var open by remember { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
     Box {
@@ -189,11 +189,14 @@ fun MoreMenu() {
             DropdownMenuItem(text = { Text("About Relay") }, onClick = { open = false; about = true })
         }
     }
-    if (about) AboutDialog { about = false }
+    if (about) AboutDialog(recentActivity) { about = false }
 }
 
 @Composable
-private fun AboutDialog(onClose: () -> Unit) {
+private fun AboutDialog(recentActivity: () -> String, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
     val links = LocalUriHandler.current
     AlertDialog(
         onDismissRequest = onClose,
@@ -201,6 +204,13 @@ private fun AboutDialog(onClose: () -> Unit) {
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
                 SelectionContainer { Text("Version ${versionName(LocalContext.current)}") }
+                Text("Something not working? Copy a report right after it happens and paste it to whoever is helping you. It includes the names of videos you've played.")
+                TextButton({
+                    clipboard.setText(
+                        AnnotatedString("Relay ${versionName(context)}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n${recentActivity()}"),
+                    )
+                    copied = true
+                }) { Text(if (copied) "Copied" else "Copy report") }
                 Text(
                     "Includes FFmpeg and x264, under the GNU General Public License version 2 or later, and dav1d, under the " +
                         "BSD 2-Clause licence. How they are built is in the project on GitHub.",

@@ -53,8 +53,15 @@ data class StreamSettings(
     val frameRate: FrameRate = FrameRate.AUTOMATIC,
     /** Convert with the phone's video chip instead of its processor. */
     val useChip: Boolean = false,
+    /** Lower the quality part way if the phone gets too busy to keep up. */
+    val easeOff: Boolean = false,
 ) {
     val isAutomatic: Boolean get() = this == StreamSettings()
+
+    /** Experimental choices about how to convert, which make no difference to anything else. */
+    val hasExtras: Boolean get() = useChip || easeOff
+
+    fun withoutExtras() = copy(useChip = false, easeOff = false)
 
     /** Settings that can only be met by converting. */
     val changesPicture: Boolean get() = maxHeight != null || frameRate != FrameRate.AUTOMATIC

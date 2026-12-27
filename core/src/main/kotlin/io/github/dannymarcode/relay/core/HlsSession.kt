@@ -29,7 +29,11 @@ class HlsSession(
     /** Gives the address a run should read the source from. Reads must go through [awaitDemand]. */
     private val sourceUrl: (run: Int) -> String,
 ) {
-    private class Run(val id: Int, val first: Int, val quality: Quality, val directory: File, val job: Tools.Job) {
+    private class Run(
+        val id: Int, val first: Int, val quality: Quality, val directory: File, val job: Tools.Job,
+        /** Whether it began at the very beginning, or carries on from one that did. */
+        val fromStart: Boolean,
+    ) {
         /** Segments below this have been deleted. */
         var keptFrom = first
 
@@ -171,12 +175,14 @@ class HlsSession(
      */
     private fun checkChip(n: Int, source: String) {
         val sample = File(directory, "check.ts")
+        val fromStart = lock.withLock { runs.lastOrNull()?.fromStart == true }
         try {
             lock.withLock { (segment(n) ?: throw chipProblem("nothing to check")).copyTo(sample, overwrite = true) }
             val info = tools.probe(sample.path, scan = true)
             val want = plan.segments[n]
             val frames = (want.duration * plan.output(quality).rate.fps).roundToInt()
-            val start = info.scannedStart?.minus(MPEG_TS_OFFSET)
+            val shift = if (fromStart && plan.audio != null) Commands.START_SHIFT else 0.0
+            val start = info.scannedStart?.minus(MPEG_TS_OFFSET + shift)
             if (start == null || abs(start - want.start) > 0.004) throw chipProblem("part $n starts at $start, not ${want.start}")
             // The very last segment ends wherever the file does.
             if (n < plan.segments.lastIndex && info.scannedFrames != frames) {
@@ -312,12 +318,12 @@ class HlsSession(
     }
 
     /**
-     * Keeps up when the phone gets busy or hot: if it's falling behind and the lead over the TV is
+     * If asked to, keeps up when the phone gets busy or hot: if it's falling behind and the lead over the TV is
      * running out, carries on from the next segment at a lighter quality. Goes back up once things
      * have been comfortable for a few minutes. Returns the run to use from now on.
      */
     private fun adjust(run: Run): Run {
-        if (plan.mode != Mode.CONVERT || run === ahead || run !in runs || run.job.exitCode != null) return run
+        if (!plan.settings.easeOff || plan.mode != Mode.CONVERT || run === ahead || run !in runs || run.job.exitCode != null) return run
         val pace = run.pace(plan.segments) ?: return run
         val lead = run.writing - run.wanted
         val order = if (usesChip) listOf(Quality.FULL_HD, Quality.LIGHT) else Quality.entries
@@ -346,7 +352,7 @@ class HlsSession(
         this.quality = quality
         qualityChangedAt = System.nanoTime()
         run.job.stop()
-        val next = launch(run.writing)
+        val next = launch(run.writing, takesOverFromStart = run.fromStart)
         for (n in run.keptFrom until run.writing) run.file(n).renameTo(next.file(n))
         next.keptFrom = run.keptFrom
         next.wanted = run.wanted
@@ -424,12 +430,12 @@ class HlsSession(
         return launch(first)
     }
 
-    private fun launch(first: Int): Run {
+    private fun launch(first: Int, takesOverFromStart: Boolean = false): Run {
         val id = ++runCount
         val target = File(directory, "run$id").apply { mkdirs() }
         log.add("starting at part $first (${plan.segments[first].start.toInt()} s)")
-        val job = tools.start(Commands.segments(plan, sourceUrl(id), first, target.path, quality))
-        return Run(id, first, quality, target, job).also { runs += it }
+        val job = tools.start(Commands.segments(plan, sourceUrl(id), first, target.path, quality, takesOverFromStart))
+        return Run(id, first, quality, target, job, first == 0 || takesOverFromStart).also { runs += it }
     }
 
     private fun end(run: Run) {

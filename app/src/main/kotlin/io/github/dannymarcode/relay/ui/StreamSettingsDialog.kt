@@ -56,7 +56,7 @@ fun StreamSettingsDialog(plan: Plan, onApply: (StreamSettings) -> Unit, playing:
                     "Video format",
                     listOf(
                         Choice("Automatic (H.264)", "Plays on every Chromecast", !draft.keepHevc) { draft = draft.copy(keepHevc = false) },
-                        Choice("Keep H.265", hevcNote(plan.device), draft.keepHevc) { draft = StreamSettings(keepHevc = true, useChip = draft.useChip) },
+                        Choice("Keep H.265", hevcNote(plan.device), draft.keepHevc) { draft = StreamSettings(keepHevc = true, useChip = draft.useChip, easeOff = draft.easeOff) },
                     ),
                 )
                 if (draft.keepHevc) {
@@ -68,14 +68,24 @@ fun StreamSettingsDialog(plan: Plan, onApply: (StreamSettings) -> Unit, playing:
                     Group("Picture size", sizes(plan, draft) { draft = it })
                     Group("Frames a second", rates(plan, draft) { draft = it })
                     Group(
-                        "Converting",
+                        "Converting with",
                         listOf(
-                            Choice("Automatic (processor)", "Works on every phone", !draft.useChip) { draft = draft.copy(useChip = false) },
+                            Choice("Processor", "The proven way", !draft.useChip) { draft = draft.copy(useChip = false) },
                             Choice(
                                 "Video chip (experimental)",
                                 "Should use less battery. Relay checks the chip's work first, and goes back if it isn't right. Remembered for next time",
                                 draft.useChip,
                             ) { draft = draft.copy(useChip = true) },
+                        ),
+                    )
+                    Group(
+                        "If your phone gets too busy",
+                        listOf(
+                            Choice("Keep the quality", "The TV may pause to catch up. The proven way", !draft.easeOff) { draft = draft.copy(easeOff = false) },
+                            Choice(
+                                "Ease off (experimental)", "Lowers the quality part way to avoid pauses. Older TVs may not like the change. Remembered for next time",
+                                draft.easeOff,
+                            ) { draft = draft.copy(easeOff = true) },
                         ),
                     )
                 }
