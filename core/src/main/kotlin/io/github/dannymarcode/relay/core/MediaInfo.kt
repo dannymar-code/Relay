@@ -48,6 +48,9 @@ data class MediaInfo(
     val audio: List<AudioTrack>,
     val subtitles: List<SubtitleTrack>,
     val keyframes: List<Double>,
+    /** Only known after a scan: how many frames there are, and when the first one is shown if it is a keyframe. */
+    val scannedFrames: Int = 0,
+    val scannedStart: Double? = null,
 ) {
     val isTransportStream get() = format == "mpegts"
     val isMp4 get() = "mp4" in format.split(',')
@@ -67,6 +70,8 @@ data class MediaInfo(
             val subtitles = mutableListOf<SubtitleTrack>()
             var keyframes = emptyList<Double>()
             var complete = false
+            var frames = 0
+            var start: Double? = null
 
             for (line in output.lineSequence()) {
                 val f = line.split('\t')
@@ -88,11 +93,15 @@ data class MediaInfo(
                         isForced = f[5] == "1", language = f[6], title = f[7],
                     )
                     "keyframes" -> keyframes = f.drop(1).map { it.toDouble() }.sorted()
+                    "scanned" -> {
+                        frames = f[1].toInt()
+                        start = f[2].toDouble().takeIf { it >= 0 }
+                    }
                     "end" -> complete = true
                 }
             }
             if (!complete) throw MediaException("This file couldn't be read. It may be damaged or incomplete.")
-            return MediaInfo(format, duration, video, audio, subtitles, keyframes)
+            return MediaInfo(format, duration, video, audio, subtitles, keyframes, frames, start)
         }
     }
 }

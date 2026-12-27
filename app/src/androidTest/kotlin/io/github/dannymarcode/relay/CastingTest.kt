@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.dannymarcode.relay.core.Commands
 import io.github.dannymarcode.relay.core.Mode
 import io.github.dannymarcode.relay.core.Quality
 import io.github.dannymarcode.relay.core.StreamSettings
@@ -276,6 +277,37 @@ class CastingTest {
         play("plain.mp4")
         assertTrue(player.state.value.now!!.settings.isAutomatic)
         assertEquals(Mode.DIRECT, mode())
+    }
+
+    @Test fun convertsWithTheVideoChip() {
+        onMain { player.changeSelectionSettings(StreamSettings()) }
+        play("long_hevc.mkv")
+        apply(StreamSettings(useChip = true))
+        val now = player.state.value.now!!
+        Log.i("RelayTest", "video chip: ${now.settings} ${player.liveFigures()}, similarity ${player.measureSimilarity()}")
+        Log.i("RelayTest", "activity:\n${player.recentActivity()}")
+        assertEquals(Mode.CONVERT, now.mode)
+        assertTrue("fell back: ${player.recentActivity()}", now.settings.useChip)
+        onMain { player.seekTo(600_000) }
+        waitFor("jump") { tv.seeks == 1 && it.now?.phase == Phase.PLAYING }
+        assertNull(tv.problem)
+        // Remembered for the next video.
+        assertTrue(open("plain.mp4").settings.useChip)
+        onMain { player.changeSelectionSettings(StreamSettings()) }
+    }
+
+    @Test fun goesBackToTheProcessorWithoutAWorkingVideoChip() {
+        val real = Commands.chipEncoder
+        try {
+            Commands.chipEncoder = "no_such_encoder"
+            play("long_hevc.mkv")
+            apply(StreamSettings(useChip = true))
+            assertTrue(player.state.value.now!!.settings.isAutomatic)
+            assertEquals(Mode.CONVERT, mode())
+            assertTrue("shouldn't be remembered", !open("plain.mp4").settings.useChip)
+        } finally {
+            Commands.chipEncoder = real
+        }
     }
 
     @Test fun switchesVideos() {

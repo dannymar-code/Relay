@@ -2,7 +2,11 @@ package io.github.dannymarcode.relay.core
 
 import java.io.File
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Produces video segments on demand for one playback.
@@ -20,6 +24,8 @@ class HlsSession(
     private val tools: Tools,
     private val directory: File,
     private val log: ActivityLog = ActivityLog(),
+    /** How long to stay at a lighter quality before trying a better one. Doubles each time it has to drop. */
+    private var holdNanos: Long = HOLD_NANOS,
     /** Gives the address a run should read the source from. Reads must go through [awaitDemand]. */
     private val sourceUrl: (run: Int) -> String,
 ) {
@@ -36,13 +42,50 @@ class HlsSession(
         /** Requests waiting for this run right now. */
         var waiting = 0
 
-        val begun = System.nanoTime()
-        var paused = 0L
+        private val begun = System.nanoTime()
+        private var paused = 0L
+        private var pausedSince: Long? = null
+
+        /** Time spent working when each segment was finished. */
+        private val finished = ArrayDeque<Long>()
+
+        /** The run that took over from this one at a different quality. */
+        var replacedBy: Run? = null
+
+        fun pause() { if (pausedSince == null) pausedSince = System.nanoTime() }
+
+        fun resume() {
+            pausedSince?.let { paused += System.nanoTime() - it }
+            pausedSince = null
+        }
+
+        fun worked(): Long {
+            val now = System.nanoTime()
+            return now - begun - paused - (pausedSince?.let { now - it } ?: 0)
+        }
+
+        /** How long the current segment has been in the works. */
+        fun sinceLast(): Long = worked() - (finished.lastOrNull() ?: 0)
+
+        /** Seconds of video per second of work lately, or null until there's enough to go on. */
+        fun pace(segments: List<Segment>): Double? {
+            if (finished.size < 4) return null
+            val span = (finished.last() - finished.first()) / 1e9
+            val made = (writing - finished.size + 1 until writing).sumOf { segments[it].duration }
+            val lately = made / span.coerceAtLeast(0.001)
+            // A segment that is overdue says more than those before it.
+            val current = segments.getOrNull(writing)?.let { it.duration / (sinceLast() / 1e9).coerceAtLeast(0.001) } ?: lately
+            return minOf(lately, current)
+        }
 
         fun file(n: Int) = File(directory, "$n.ts")
 
         fun refresh() {
-            while (file(writing + 1).exists()) writing++
+            while (file(writing + 1).exists()) {
+                writing++
+                finished.addLast(worked())
+                if (finished.size > 4) finished.removeFirst()
+            }
         }
 
         fun isReady(n: Int): Boolean {
@@ -74,21 +117,40 @@ class HlsSession(
     var lastError: String? = null
         private set
 
+    /** Called once if the video chip stops working part way, with the reason. */
+    var onChipFailed: (String) -> Unit = {}
+
+    private val usesChip = plan.mode == Mode.CONVERT && plan.settings.useChip
+    private var chipReported = false
+
+    /** The best quality this phone managed at the start. Never goes above it later. */
+    private var best = Quality.FULL_HD
+    private var qualityChangedAt = System.nanoTime()
+
     val playlist: String = Playlist.render(plan.segments, plan.fragmented)
 
     /**
      * Gets the first segments ready before the TV is told to play. If the phone can't
      * convert at full quality fast enough to keep up, drops to a lighter setting.
+     * [checkAgainst] is the address of the original, for checking a video chip's work.
      */
-    fun prepare(first: Int, onQualityLowered: () -> Unit = {}) {
+    fun prepare(first: Int, checkAgainst: String? = null, onQualityLowered: () -> Unit = {}) {
         await(first)
         val second = first + 1
-        if (plan.mode != Mode.CONVERT || second >= plan.segments.size) return
+        if (plan.mode != Mode.CONVERT || second >= plan.segments.size) {
+            if (usesChip && checkAgainst != null) checkChip(first, checkAgainst)
+            return
+        }
         val begun = System.nanoTime()
         await(second)
         val elapsed = (System.nanoTime() - begun) / 1e9
         val speed = plan.segments[second].duration / elapsed
         log.add("converts at %.1fx".format(speed))
+        if (usesChip) {
+            if (speed < COMFORTABLE_SPEED) throw chipProblem("only managed %.1fx".format(speed))
+            if (checkAgainst != null) checkChip(second, checkAgainst)
+            return
+        }
         // Someone who picked 1080p themselves gets 1080p.
         if (speed < COMFORTABLE_SPEED && quality == Quality.FULL_HD && plan.settings.maxHeight != 1080) {
             quality = Quality.LIGHT
@@ -99,6 +161,37 @@ class HlsSession(
             }
             await(first)
         }
+        best = quality
+    }
+
+    /**
+     * Video chips differ from phone to phone, so look at what this one made before showing it:
+     * it has to start on exactly the right frame, have every frame, and look like the original.
+     */
+    private fun checkChip(n: Int, source: String) {
+        val sample = File(directory, "check.ts")
+        try {
+            lock.withLock { (segment(n) ?: throw chipProblem("nothing to check")).copyTo(sample, overwrite = true) }
+            val info = tools.probe(sample.path, scan = true)
+            val want = plan.segments[n]
+            val frames = (want.duration * plan.output(quality).rate.fps).roundToInt()
+            val start = info.scannedStart?.minus(MPEG_TS_OFFSET)
+            if (start == null || abs(start - want.start) > 0.004) throw chipProblem("part $n starts at $start, not ${want.start}")
+            // The very last segment ends wherever the file does.
+            if (n < plan.segments.lastIndex && info.scannedFrames != frames) {
+                throw chipProblem("part $n has ${info.scannedFrames} frames, not $frames")
+            }
+            val alike = tools.similarity(plan, source, n, sample, quality) ?: throw chipProblem("couldn't compare")
+            log.add("video chip checked: %.1f%% alike".format(alike * 100))
+            if (alike < LOOKS_RIGHT) throw chipProblem("only %.0f%% alike".format(alike * 100))
+        } finally {
+            sample.delete()
+        }
+    }
+
+    private fun chipProblem(reason: String): MediaException {
+        log.add("video chip: $reason")
+        return MediaException("Your phone's video chip didn't manage this video.", Exception(reason))
     }
 
     /**
@@ -131,7 +224,14 @@ class HlsSession(
         changed.signalAll()
 
         try {
-            while (!closed && run in runs) {
+            while (!closed) {
+                if (run !in runs) {
+                    val next = run.replacedBy ?: return null
+                    run.waiting--
+                    run = next
+                    run.waiting++
+                    continue
+                }
                 if (run.isReady(n)) {
                     val waited = (System.nanoTime() - begun) / 1e9
                     if (waited > 1) log.add("part $n ready after %.1f s".format(waited))
@@ -139,18 +239,23 @@ class HlsSession(
                     if (run === ahead) ahead = null
                     // This is where the TV is now, so other runs are finished with.
                     runs.filter { it !== run && it !== ahead && it.waiting == 0 }.forEach(::end)
-                    return run.file(n)
+                    return adjust(run).file(n)
                 }
                 val exit = run.job.exitCode
                 if (exit != null) {
                     lastError = run.job.errors()
                     log.add("converter stopped with $exit at part ${run.writing}: ${lastError?.takeLast(200)}")
+                    if (usesChip && exit != 0) return chipStopped("it stopped with $exit")
                     // A finished run without this segment means the file ended early.
                     if (exit == 0 || restarts++ > 0) return null
                     run.waiting--
                     end(run)
                     run = start(n)
                     run.waiting++
+                } else if (usesChip && run.sinceLast() > CHIP_PATIENCE_NANOS) {
+                    return chipStopped("it hung")
+                } else if (adjust(run) !== run) {
+                    continue
                 } else if (hasLeft()) {
                     log.add("TV stopped waiting for part $n after %.1f s".format((System.nanoTime() - begun) / 1e9))
                     return null
@@ -196,9 +301,61 @@ class HlsSession(
 
     @Volatile private var header: ByteArray? = null
 
+    private fun chipStopped(reason: String): File? {
+        log.add("video chip: $reason")
+        if (!chipReported) {
+            chipReported = true
+            thread(isDaemon = true) { onChipFailed(reason) }
+        }
+        return null
+    }
+
+    /**
+     * Keeps up when the phone gets busy or hot: if it's falling behind and the lead over the TV is
+     * running out, carries on from the next segment at a lighter quality. Goes back up once things
+     * have been comfortable for a few minutes. Returns the run to use from now on.
+     */
+    private fun adjust(run: Run): Run {
+        if (plan.mode != Mode.CONVERT || run === ahead || run !in runs || run.job.exitCode != null) return run
+        val pace = run.pace(plan.segments) ?: return run
+        val lead = run.writing - run.wanted
+        val order = if (usesChip) listOf(Quality.FULL_HD, Quality.LIGHT) else Quality.entries
+        val at = order.indexOf(run.quality)
+        val falling = lead <= 4 && pace < 1.0 || lead <= 2 && pace < 1.15
+        // Someone who picked 1080p themselves keeps 1080p.
+        val lowest = if (plan.settings.maxHeight == 1080) order.lastIndex - 1 else order.lastIndex
+        val now = System.nanoTime()
+        if (falling && at < lowest) {
+            log.add("only %.1fx with %d parts in hand, so easing off to %s".format(pace, lead, order[at + 1]))
+            // Each time it happens, wait longer before trying to go back up.
+            holdNanos = min(holdNanos * 2, HOLD_NANOS * 16)
+            return replace(run, order[at + 1])
+        }
+        if (at > order.indexOf(best) && lead >= AHEAD - 2 && pace > ROOM_TO_SPARE && now - qualityChangedAt > holdNanos) {
+            log.add("%.1fx, so going back up to %s".format(pace, order[at - 1]))
+            return replace(run, order[at - 1])
+        }
+        return run
+    }
+
+    /** Carries on from the segment [run] is making, keeping those it has finished. */
+    private fun replace(run: Run, quality: Quality): Run {
+        run.refresh()
+        if (run.writing > plan.segments.lastIndex) return run
+        this.quality = quality
+        qualityChangedAt = System.nanoTime()
+        run.job.stop()
+        val next = launch(run.writing)
+        for (n in run.keptFrom until run.writing) run.file(n).renameTo(next.file(n))
+        next.keptFrom = run.keptFrom
+        next.wanted = run.wanted
+        run.replacedBy = next
+        end(run)
+        return next
+    }
+
     /** Called before each read of the source by run [id]. False means the run is over. */
     fun awaitDemand(id: Int): Boolean = lock.withLock {
-        val begun = System.nanoTime()
         while (!closed) {
             val run = runs.firstOrNull { it.id == id } ?: return false
             run.refresh()
@@ -209,9 +366,10 @@ class HlsSession(
                 else -> run.wanted + AHEAD
             }
             if (run.writing <= limit) {
-                run.paused += System.nanoTime() - begun
+                run.resume()
                 return true
             }
+            run.pause()
             changed.awaitNanos(POLL_NANOS)
         }
         false
@@ -222,8 +380,8 @@ class HlsSession(
         val run = runs.lastOrNull() ?: return null
         run.refresh()
         val made = plan.segments.subList(run.first, run.writing).sumOf { it.duration }
-        val worked = (System.nanoTime() - run.begun - run.paused) / 1e9
-        if (made < 8 || worked <= 0) null else made / worked
+        val worked = run.worked() / 1e9
+        if (made < 8 || worked <= 0) null else run.pace(plan.segments) ?: (made / worked)
     }
 
     /** Average bits per second of the segments on hand. */
@@ -262,6 +420,10 @@ class HlsSession(
         // Two at once is all a phone should be asked to do. Drop unneeded ones, then the oldest.
         runs.filter { it.waiting == 0 && it !== ahead }.forEach(::end)
         while (runs.size > 1) end(runs.first())
+        return launch(first)
+    }
+
+    private fun launch(first: Int): Run {
         val id = ++runCount
         val target = File(directory, "run$id").apply { mkdirs() }
         log.add("starting at part $first (${plan.segments[first].start.toInt()} s)")
@@ -287,5 +449,16 @@ class HlsSession(
         const val PATIENCE = 3
         const val COMFORTABLE_SPEED = 1.4
         const val POLL_NANOS = 50_000_000L
+        const val HOLD_NANOS = 90_000_000_000L
+        const val CHIP_PATIENCE_NANOS = 20_000_000_000L
+
+        /** Going up a step roughly doubles the work, so there has to be well over twice the speed needed. */
+        const val ROOM_TO_SPARE = 2.8
+
+        /** Even grainy films score well above this. A garbled or misaligned picture is far below. */
+        const val LOOKS_RIGHT = 0.8
+
+        /** FFmpeg starts every MPEG-TS stream at 1.4 seconds. */
+        const val MPEG_TS_OFFSET = 1.4
     }
 }

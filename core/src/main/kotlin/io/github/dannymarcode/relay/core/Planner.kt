@@ -51,6 +51,8 @@ data class StreamSettings(
     val keepHevc: Boolean = false,
     val maxHeight: Int? = null,
     val frameRate: FrameRate = FrameRate.AUTOMATIC,
+    /** Convert with the phone's video chip instead of its processor. */
+    val useChip: Boolean = false,
 ) {
     val isAutomatic: Boolean get() = this == StreamSettings()
 

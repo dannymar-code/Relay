@@ -40,6 +40,9 @@ tap 'text="About Relay"'
 wait_for 'text="Version 0' || exit 1
 show_screen
 
+ci/background.sh | tee "$OUT/background.txt"
+background=${PIPESTATUS[0]}
+
 echo "--- on-device tests"
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -r "$APP.test/androidx.test.runner.AndroidJUnitRunner" > "$OUT/tests.txt"
@@ -57,4 +60,4 @@ for file in "$OUT"/files/*.ts; do
     echo "$(basename "$file") $(ffprobe -v error -count_frames -show_entries stream=codec_name,profile,level,width,height,nb_read_frames,channels -of csv=p=0 "$file" 2>/dev/null | sort -u | tr '\n' ' ')"
 done
 
-grep -q 'OK (' "$OUT/tests.txt"
+grep -q 'OK (' "$OUT/tests.txt" && [ "$background" = 0 ]

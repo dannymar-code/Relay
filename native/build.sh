@@ -36,6 +36,8 @@ export PKG_CONFIG_LIBDIR=$PREFIX/lib/pkgconfig
 [ -d x264 ] || git clone --quiet --depth 1 --branch $X264_BRANCH https://code.videolan.org/videolan/x264.git
 [ -d dav1d ] || git clone --quiet --depth 1 --branch $DAV1D_TAG https://code.videolan.org/videolan/dav1d.git
 [ -d ffmpeg ] || git clone --quiet --depth 1 --branch $FFMPEG_TAG https://github.com/FFmpeg/FFmpeg.git ffmpeg
+git -C ffmpeg checkout --quiet .
+for patch in "$ROOT"/native/patches/*.patch; do git -C ffmpeg apply "$patch"; done
 for source in x264 dav1d ffmpeg; do echo "$source $(git -C $source rev-parse HEAD)"; done
 
 echo "== x264"
@@ -79,8 +81,8 @@ echo "== ffmpeg"
         --extra-cflags="-I$PREFIX/include" --extra-ldflags="-L$PREFIX/lib $LDFLAGS" \
         --enable-pic --enable-static --disable-shared --disable-doc --disable-debug \
         --disable-ffplay --disable-ffprobe --disable-avdevice --disable-vulkan --disable-hwaccels \
-        --enable-gpl --enable-zlib --enable-libx264 --enable-libdav1d \
-        --disable-encoders --enable-encoder=aac,libx264,pcm_s16le,webvtt,wrapped_avframe \
+        --enable-gpl --enable-zlib --enable-jni --enable-mediacodec --enable-libx264 --enable-libdav1d \
+        --disable-encoders --enable-encoder=aac,h264_mediacodec,libx264,pcm_s16le,webvtt,wrapped_avframe \
         --disable-muxers --enable-muxer=mp4,mpegts,null,segment,webvtt \
         --disable-protocols --enable-protocol=file,http,pipe,tcp ||
         { tail -40 ffbuild/config.log; exit 1; }

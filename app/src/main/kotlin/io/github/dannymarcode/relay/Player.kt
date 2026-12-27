@@ -50,6 +50,7 @@ class Player(private val context: Context) {
     private val native = File(context.applicationInfo.nativeLibraryDir)
     private val tools = Tools(File(native, "libffmpeg.so").path, File(native, "librelayprobe.so").path)
     private val workFolder = File(context.cacheDir, "playback")
+    private val choices = context.getSharedPreferences("choices", Context.MODE_PRIVATE)
     private val positions = context.getSharedPreferences("positions", Context.MODE_PRIVATE)
 
     private val mutableState = MutableStateFlow(PlayerState())
@@ -112,14 +113,14 @@ class Player(private val context: Context) {
 
     fun select(video: Video) {
         selectJob?.cancel()
-        mutableState.update { it.copy(selection = Selection(video)) }
+        mutableState.update { it.copy(selection = Selection(video, settings = usualSettings())) }
         selectJob = scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     val entry = server.publish(ContentSource(context, video.uri))
                     try {
                         val info = tools.probe(entry.sourceUrl())
-                        info to Planner.plan(info, video.fileName, deviceProfile())
+                        info to Planner.plan(info, video.fileName, deviceProfile(), settings = usualSettings())
                     } finally {
                         entry.withdraw()
                     }
@@ -147,11 +148,14 @@ class Player(private val context: Context) {
         state.copy(selection = state.selection?.copy(tracks = tracks))
     }
 
-    fun changeSelectionSettings(settings: StreamSettings) = mutableState.update { state ->
-        val selection = state.selection ?: return@update state
-        val info = selection.info ?: return@update state
-        val plan = Planner.plan(info, selection.video.fileName, deviceProfile(), settings = settings)
-        state.copy(selection = selection.copy(settings = settings, plan = plan))
+    fun changeSelectionSettings(settings: StreamSettings) {
+        rememberChip(settings.useChip)
+        mutableState.update { state ->
+            val selection = state.selection ?: return@update state
+            val info = selection.info ?: return@update state
+            val plan = Planner.plan(info, selection.video.fileName, deviceProfile(), settings = settings)
+            state.copy(selection = selection.copy(settings = settings, plan = plan))
+        }
     }
 
     fun dismissSelection() {
@@ -186,9 +190,15 @@ class Player(private val context: Context) {
         start(now.video, now.info, tracks, now.positionMs, Mode.DIRECT, now.settings)
     }
 
+    /** Every video starts on Automatic, except that using the video chip is remembered. */
+    private fun usualSettings() = StreamSettings(useChip = choices.getBoolean(USE_CHIP, false))
+
+    private fun rememberChip(use: Boolean) = choices.edit().putBoolean(USE_CHIP, use).apply()
+
     /** Carries on from the same place with new settings. */
     fun changeSettings(settings: StreamSettings) {
         val now = state.value.now ?: return
+        rememberChip(settings.useChip)
         start(now.video, now.info, now.tracks, now.positionMs, Mode.DIRECT, settings)
     }
 
@@ -313,9 +323,16 @@ class Player(private val context: Context) {
      */
     private fun backToAutomatic(reason: String): Boolean {
         val now = state.value.now ?: return false
-        if (now.settings.isAutomatic || tv == null) return false
+        // The chip only matters when converting, so don't blame it for anything else.
+        val chip = now.settings.useChip && now.mode == Mode.CONVERT
+        if (!chip && now.settings.copy(useChip = false).isAutomatic || tv == null) return false
         log.add("back to automatic from ${now.settings}: $reason")
-        start(now.video, now.info, now.tracks, now.positionMs, Mode.DIRECT, message = "Those settings didn't work, so going back to automatic")
+        if (chip) rememberChip(false)
+        start(
+            now.video, now.info, now.tracks, now.positionMs, Mode.DIRECT,
+            message = if (chip) "Your phone's video chip didn't manage this, so going back to the usual way"
+            else "Those settings didn't work, so going back to automatic",
+        )
         return true
     }
 
@@ -354,7 +371,8 @@ class Player(private val context: Context) {
             say(if (plan.mode == Mode.CONVERT) "Converting the first few seconds" else "Getting the video ready")
             val session = HlsSession(plan, tools, File(current.folder, "video"), log, entry::sourceUrl)
             current.use(session)
-            session.prepare(plan.segmentAt(fromMs / 1000.0)) {
+            session.onChipFailed = { reason -> scope.launch { if (current === attempt) backToAutomatic("video chip: $reason") } }
+            session.prepare(plan.segmentAt(fromMs / 1000.0), entry.sourceUrl()) {
                 say("Your phone can't keep up in 1080p, so switching to 720p")
             }
         }
@@ -401,7 +419,7 @@ class Player(private val context: Context) {
             mode == Mode.CONVERT -> fail(MediaException("Your TV couldn't play this video, even after converting it."))
             else -> start(
                 now.video, now.info, now.tracks, now.positionMs, Mode.entries[mode.ordinal + 1],
-                message = "Your TV didn't accept that. Trying another way",
+                now.settings, message = "Your TV didn't accept that. Trying another way",
             )
         }
     }
@@ -547,6 +565,7 @@ class Player(private val context: Context) {
 
     private companion object {
         const val TAG = "Relay"
+        const val USE_CHIP = "use video chip"
         const val STALL_MS = 25_000L
         val cleanup = Executors.newSingleThreadExecutor()
     }

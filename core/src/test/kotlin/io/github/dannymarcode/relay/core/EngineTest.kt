@@ -33,13 +33,15 @@ class EngineTest {
         work.deleteRecursively()
     }
 
-    private class FileSource(private val file: File) : MediaSource {
+    /** [delayMs] stands in for a phone that is busy with something else. */
+    private class FileSource(private val file: File, @Volatile var delayMs: Long = 0) : MediaSource {
         override val size = file.length()
         override fun open() = object : MediaSource.Reader {
             private val raf = RandomAccessFile(file, "r")
             override fun read(position: Long, buffer: ByteArray, length: Int): Int {
+                if (delayMs > 0) Thread.sleep(delayMs)
                 raf.seek(position)
-                return raf.read(buffer, 0, length)
+                return raf.read(buffer, 0, if (delayMs > 0) minOf(length, 16 * 1024) else length)
             }
             override fun close() = raf.close()
         }
@@ -278,6 +280,59 @@ class EngineTest {
 
         // Someone who hangs up shouldn't be waited for.
         assertEquals(null, active.segment(18) { true })
+    }
+
+    @Test fun easesOffWhenBusyAndRecoversAfterwards() {
+        val file = sample(
+            "busy.mkv", 140, "s=1920x1080:r=24", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+            "log-level=none:keyint=48", "-b:v", "3M", "-c:a", "ac3",
+        )
+        val source = FileSource(file)
+        entry = server.publish(source)
+        val tools = Tools(ffmpeg, probe)
+        val made = Planner.plan(tools.probe(entry.sourceUrl()), file.name, DeviceProfile())
+        val log = ActivityLog()
+        val active = HlsSession(made, tools, File(work, "hls"), log, holdNanos = 1_000_000_000L, sourceUrl = entry::sourceUrl)
+        session = active
+        entry.serveSession(active)
+        active.prepare(0)
+
+        val ffprobe = File(ffmpeg).resolveSibling("ffprobe").path
+        val heights = mutableListOf<Int>()
+        var lastVideo = -1.0
+        for (n in made.segments.indices) {
+            source.delayMs = if (n in 8..14) 60 else 0
+            val body = fetch(entry.playlistUrl("127.0.0.1").replace("index.m3u8", "$n.ts")).let { assertEquals(200, it.first); it.second }
+            val times = times(body)
+            for (kind in listOf("video", "audio")) {
+                val got = times.getValue(kind)
+                assertTrue("$kind $n starts ${got.start}", abs(got.start - made.segments[n].start) < 0.05)
+            }
+            // No frame missing or repeated where one run hands over to the next.
+            if (n > 0) assertEquals("join before $n", 1.0 / 24, times.getValue("video").start - lastVideo, 0.002)
+            lastVideo = times.getValue("video").end
+            val shape = File(work, "shape.ts").apply { writeBytes(body) }
+            heights += run(ffprobe, "-v", "error", "-select_streams", "v", "-show_entries", "stream=height", "-of", "csv=p=0", shape.path)
+                .trim().lines().first().trim(',').toInt()
+            // Hurried while busy, to use up the lead. Then slow enough to build one again.
+            Thread.sleep(if (n < 15) 400 else 1700)
+        }
+        val story = "$log\n$heights"
+        assertTrue(story, "easing off to QUICK" in story)
+        assertTrue(story, "easing off to LIGHT" in story)
+        assertTrue(story, "going back up to" in story)
+        assertTrue(story, 720 in heights && heights.first() == 1080)
+    }
+
+    @Test fun refusesToStartWithoutAWorkingVideoChip() {
+        val file = sample("chip.mkv", 13, "s=640x360:r=24", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none", "-c:a", "ac3")
+        entry = server.publish(FileSource(file))
+        val tools = Tools(ffmpeg, probe)
+        val made = Planner.plan(tools.probe(entry.sourceUrl()), file.name, DeviceProfile(), settings = StreamSettings(useChip = true))
+        val active = HlsSession(made, tools, File(work, "hls"), sourceUrl = entry::sourceUrl)
+        session = active
+        val error = runCatching { active.prepare(0, entry.sourceUrl()) }.exceptionOrNull()
+        assertTrue("$error", error is MediaException)
     }
 
     @Test fun servesPlainMp4WithRanges() {

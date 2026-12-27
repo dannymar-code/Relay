@@ -91,6 +91,8 @@ int main(int argc, char **argv) {
     double duration = f->duration == AV_NOPTS_VALUE ? 0.0 : f->duration / (double) AV_TIME_BASE;
 
     int video = -1;
+    int scanned_frames = 0;
+    double scanned_start = -1.0;
     for (unsigned i = 0; i < f->nb_streams; i++) {
         AVStream *s = f->streams[i];
         if (s->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
@@ -157,11 +159,18 @@ int main(int argc, char **argv) {
         if (scan) {
             AVPacket *pkt = av_packet_alloc();
             int64_t last = AV_NOPTS_VALUE;
+            int64_t first_key = AV_NOPTS_VALUE;
+            int before_key = 0;
             for (unsigned i = 0; i < f->nb_streams; i++)
                 if ((int) i != video) f->streams[i]->discard = AVDISCARD_ALL;
             while (av_read_frame(f, pkt) >= 0) {
                 if (pkt->stream_index == video) {
                     int64_t ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+                    scanned_frames++;
+                    if (first_key == AV_NOPTS_VALUE) {
+                        if (pkt->flags & AV_PKT_FLAG_KEY) first_key = ts;
+                        else before_key++;
+                    }
                     if (ts != AV_NOPTS_VALUE) {
                         if (last == AV_NOPTS_VALUE || ts > last) last = ts;
                         if (pkt->flags & AV_PKT_FLAG_KEY)
@@ -175,8 +184,11 @@ int main(int argc, char **argv) {
                 if (end > duration) duration = end;
             }
             av_packet_free(&pkt);
+            if (first_key != AV_NOPTS_VALUE && !before_key) scanned_start = first_key * av_q2d(s->time_base);
         }
         putchar('\n');
+        /* Lets the app check that converted segments were cut on exactly the right frame. */
+        if (scan) printf("scanned\t%d\t%.6f\n", scanned_frames, scanned_start);
     }
 
     printf("duration\t%.6f\n", duration);

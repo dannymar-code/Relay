@@ -85,7 +85,7 @@ fun DetailsDialog(plan: Plan, video: Video, state: PlayerState, now: NowPlaying?
         add("Sending it" to Report.limits(plan.device))
     }
     val work = buildList {
-        add("Method" to when (plan.mode) { Mode.DIRECT -> "Original file"; Mode.REPACKAGE -> "Repackaged"; Mode.CONVERT -> "Converted" })
+        add("Method" to when (plan.mode) { Mode.DIRECT -> "Original file"; Mode.REPACKAGE -> "Repackaged"; Mode.CONVERT -> if (plan.settings.useChip) "Converted by the video chip" else "Converted by the processor" })
         if (now != null && plan.mode != Mode.DIRECT) {
             add("Phone's pace" to (live?.speed?.let { "%.1f times playing speed".format(Locale.ROOT, it) } ?: "Still measuring"))
         }

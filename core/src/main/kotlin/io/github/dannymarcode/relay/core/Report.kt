@@ -47,6 +47,8 @@ object Report {
             add(
                 when {
                     shrunk && plan.settings.maxHeight != null -> "Softer than the original, because you picked a smaller size."
+                    quality == Quality.QUICK ->
+                        "Close to the original. Your phone is busy, so it's converting a little less carefully to keep up."
                     quality == Quality.LIGHT && shrunk ->
                         "Softer than the original. Your phone couldn't convert at full size quickly enough, so it dropped to 720p."
                     shrunk -> "Sharp, but with less fine detail than the original because it's made smaller for the TV."

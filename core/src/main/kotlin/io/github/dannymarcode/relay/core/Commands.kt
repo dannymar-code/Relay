@@ -5,10 +5,17 @@ import java.util.Locale
 /** How hard the phone works when converting. */
 enum class Quality(val maxHeight: Int, val preset: String, val maxRate: Int) {
     FULL_HD(1080, "superfast", 12000),
-    LIGHT(720, "ultrafast", 6000),}
+
+    /** The same size for about 40% less work, at the cost of a little sharpness and more data. */
+    QUICK(1080, "ultrafast", 12000),
+    LIGHT(720, "ultrafast", 6000),
+}
 
 /** Builds FFmpeg command lines. Kept free of Android so it can be tested on a desktop. */
 object Commands {
+    /** Replaced by tests to see what happens when a phone doesn't have one. */
+    var chipEncoder = "h264_mediacodec"
+
     /**
      * Writes segments [first]..end as `N.ts` files into [outputDir].
      *
@@ -19,6 +26,7 @@ object Commands {
         val origin = plan.segments[first].start
         val video = plan.info.video!!
         val copy = plan.mode == Mode.REPACKAGE
+        val chip = !copy && plan.settings.useChip
         val output = plan.output(quality)
         val halfFrame = 0.5 / output.rate.fps
         // MKV jumps aim 0.13 s early for video with B-frames, so allow for that or they land one keyframe short.
@@ -46,6 +54,14 @@ object Commands {
         val laterStarts = plan.segments.drop(first + 1).map { it.start }
         if (copy) {
             add("-c:v", "copy")
+        } else if (chip) {
+            // Chips aim for a data rate rather than a quality, so give them plenty.
+            val bitrate = (output.width * output.height * output.rate.fps * 0.18 / 1000).toInt().coerceIn(2000, 14000)
+            add(
+                "-c:v", chipEncoder, "-b:v", "${bitrate}k", "-bitrate_mode", "vbr", "-profile:v", "high",
+                "-level", if (output.rate.fps <= 30.5) "4.1" else "4.2", "-g", "600", "-bf", "0", "-restart_on_forced", "1",
+            )
+            if (laterStarts.isNotEmpty()) add("-force_key_frames", laterStarts.joinToString(",") { seconds(it - halfFrame) })
         } else {
             add(
                 "-c:v", "libx264", "-preset", quality.preset, "-crf", "20",
@@ -66,6 +82,9 @@ object Commands {
         add("-max_muxing_queue_size", "4096", "-f", "segment", "-segment_format", "mpegts")
         // One continuous stream cut into files, rather than a new stream in each, which players can trip over.
         add("-individual_header_trailer", "0")
+        // Otherwise a run from the very beginning is shifted by 21 ms compared to later ones, which would
+        // show as an uneven frame when one takes over from another.
+        if (!copy) add("-avoid_negative_ts", "disabled", "-segment_format_options", "avoid_negative_ts=disabled")
         if (laterStarts.isEmpty()) {
             add("-segment_time", "1000000")
         } else {
@@ -97,7 +116,8 @@ object Commands {
             "fps=${output.rate}",
             "scale=${output.width}:${output.height}",
             "setsar=1",
-            "format=yuv420p",
+            // The layout that video chips are most likely to accept.
+            if (plan.settings.useChip) "format=nv12" else "format=yuv420p",
         ).joinToString(",")
     }
 
