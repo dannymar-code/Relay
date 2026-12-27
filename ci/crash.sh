@@ -13,7 +13,7 @@ for i in $(seq 1 60); do
     if [ "$n" -ge 3 ] && [ -z "$dumped" ]; then
         dumped=1; sleep 0.5
         echo "--- converters"; adb shell ps -ef | grep libffmpeg | cut -c1-120
-        echo "--- threads"; adb shell debuggerd -j $(adb shell pidof $APP) > /tmp/dump.txt 2>&1
+        echo "--- threads"; timeout 20 adb shell debuggerd -j $(adb shell pidof $APP) > /tmp/dump.txt 2>&1
         python3 - <<'P'
 import re
 t=open('/tmp/dump.txt').read()
