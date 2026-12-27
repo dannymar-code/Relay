@@ -53,8 +53,10 @@ grep -vE '^$|STATUS(: (class|current|id|numtests|stream|test)|_CODE)' "$OUT/test
 adb pull "$FILES" "$OUT/files"
 
 adb logcat -d > "$OUT/logcat.txt"
+echo "--- crashes"
+grep -E 'AndroidRuntime|RemoteServiceException|ForegroundService|am_crash|Fatal signal|DEBUG   :' "$OUT/logcat.txt" | grep -vE 'VM exiting|Calling main|START com|Using default boot' | tail -45
 echo "--- app messages"
-grep -E 'FATAL|AndroidRuntime: (FATAL|java|Caused|	at io.github)| [EWI] Relay' "$OUT/logcat.txt" | head -60
+grep -E 'FATAL|AndroidRuntime: (FATAL|java|Caused|	at io.github)| [EWI] Relay' "$OUT/logcat.txt" | grep -vE 'RelayTest: [0-9]{2}:' | tail -60
 
 echo "--- segments made on the device"
 # Android 11 doesn't let adb copy these off, so there may be none.

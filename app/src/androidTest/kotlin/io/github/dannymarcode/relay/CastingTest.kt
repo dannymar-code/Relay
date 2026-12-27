@@ -375,6 +375,22 @@ class CastingTest {
         waitFor("it to play again") { tv.loads == 2 && it.now?.phase == Phase.PLAYING }
     }
 
+    /** Android ends the app if a background task it promised is stopped before it has properly begun. */
+    @Test fun stoppingAndStartingInQuickSuccessionIsHarmless() {
+        val selection = open("plain.mp4")
+        repeat(60) { round ->
+            onMain {
+                player.select(selection.video)
+                player.playSelection(fromStart = true)
+            }
+            if (round % 3 > 0) Thread.sleep((round % 7) * 15L)
+            onMain { player.stop() }
+            if (round % 4 == 0) Thread.sleep((round % 5) * 20L)
+        }
+        Thread.sleep(12_000)
+        play("plain.mp4")
+    }
+
     @Test fun switchesVideos() {
         play("h264_ac3.mkv")
         val first = tv.media!!.url
